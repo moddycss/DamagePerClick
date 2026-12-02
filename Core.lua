@@ -324,13 +324,13 @@ end
 -- Spell data
 ---------------------------------------------------------------------------
 local function GetSpellData(spellID)
-    local name, castTime
+    local name, castTime, maxRange
     if C_Spell and C_Spell.GetSpellInfo then
         local info = C_Spell.GetSpellInfo(spellID)
-        if info then name, castTime = info.name, info.castTime end
+        if info then name, castTime, maxRange = info.name, info.castTime, info.maxRange end
     elseif GetSpellInfo then
         local _
-        name, _, _, castTime = GetSpellInfo(spellID)
+        name, _, _, castTime, _, maxRange = GetSpellInfo(spellID)
     end
 
     local desc
@@ -339,7 +339,7 @@ local function GetSpellData(spellID)
     elseif GetSpellDescription then
         desc = GetSpellDescription(spellID)
     end
-    return name, Safe(castTime) or 0, Safe(desc)
+    return name, Safe(castTime) or 0, Safe(desc), Safe(maxRange)
 end
 
 local function IsChanneled(spellID)
@@ -409,8 +409,10 @@ local function GetHealingPower()
 end
 
 -- Average partial-resist reduction from the target's level-based resistance.
-local function GetResistMultiplier(school)
-    if not DB.useResist or not school then return 1 end
+-- NPC resistance comes from level and is the same for every magic school,
+-- so this only needs to know that the damage is magic.
+local function GetResistMultiplier(isMagic)
+    if not DB.useResist or not isMagic then return 1 end
     -- In instances/combat these can be "secret"; Safe() turns that into "unknown"
     if not Safe(UnitExists("target")) or not Safe(UnitCanAttack("player", "target")) then return 1 end
     local pl = Safe(UnitLevel("player"))
@@ -460,9 +462,7 @@ local function GetArmorMultiplier()
     return 1 - reduction, armor
 end
 
--- Physical ability = no magic school in its text and paid with Rage or Energy
-local function IsPhysicalAbility(spellID, parsed)
-    if parsed.school or parsed.combo then return parsed.combo ~= nil end
+local function PaidWithRageOrEnergy(spellID)
     if not (C_Spell and C_Spell.GetSpellPowerCost) then return false end
     local ok, list = pcall(C_Spell.GetSpellPowerCost, spellID)
     if not ok or type(list) ~= "table" then return false end
@@ -471,6 +471,19 @@ local function IsPhysicalAbility(spellID, parsed)
         if t == 1 or t == 3 then return true end    -- Rage / Energy
     end
     return false
+end
+
+-- Is the damage physical (armor) or magic (resistance)?
+--   1. magic school named in the tooltip       -> magic
+--   2. finishing move / mentions weapon damage  -> physical
+--   3. otherwise by range: melee/self (<= 8 yd) -> physical, ranged -> magic
+--   4. range unknown: Rage/Energy cost          -> physical
+local function IsPhysicalDamage(spellID, parsed, desc, maxRange)
+    if parsed.school then return false end
+    if parsed.combo then return true end
+    if desc and desc:lower():find("weapon") then return true end
+    if maxRange then return maxRange <= 8 end
+    return PaidWithRageOrEnergy(spellID)
 end
 
 local function IsWandEquipped()
@@ -512,8 +525,9 @@ local function CalculateAutoAttack(kind, name, castTime)
 
     -- Wands deal magic damage (level resistance), everything else is physical (armor)
     local mult, armorMult, armor = 1, 1, 0
-    if kind == "ranged" and IsWandEquipped() then
-        mult = GetResistMultiplier(SCHOOLS.arcane)
+    local isWand = kind == "ranged" and IsWandEquipped()
+    if isWand then
+        mult = GetResistMultiplier(true)
     else
         armorMult, armor = GetArmorMultiplier()
     end
@@ -522,7 +536,7 @@ local function CalculateAutoAttack(kind, name, castTime)
     local dps = avg / speed + (offAvg > 0 and offAvg / offSpeed or 0)
     local none = { direct = 0, dot = 0, duration = 0 }
     return avg, avg, {
-        armorMult = armorMult, armor = armor,
+        armorMult = armorMult, armor = armor, physical = not isWand,
         name = name, castTime = castTime, mult = mult, sp = 0, realSP = 0, spBonus = 0,
         directCoef = 0, dotCoef = 0, direct = avg, dot = 0, mana = 0,
         healInstant = 0, healTotal = 0, realHP = 0, hpBonus = 0,
@@ -533,7 +547,7 @@ end
 
 -- Returns instant, total, breakdown   (or nil)
 local function CalculateSpell(spellID, isItem)
-    local name, castTime, desc = GetSpellData(spellID)
+    local name, castTime, desc, maxRange = GetSpellData(spellID)
     local autoKind = not isItem and (AUTO_IDS[spellID] or (name and AUTO_ATTACKS[name:lower()]))
     if autoKind then return CalculateAutoAttack(autoKind, name, castTime) end
     local parsed = ParseDescription(desc)
@@ -548,7 +562,8 @@ local function CalculateSpell(spellID, isItem)
         if not e then return nil end
         parsed.direct, parsed.dot, parsed.duration = e.direct, e.dot, e.duration
     end
-    local noScale = isItem or parsed.combo ~= nil     -- physical finishers: no spell power
+    local physical = (parsed.direct > 0 or parsed.dot > 0) and IsPhysicalDamage(spellID, parsed, desc, maxRange)
+    local noScale = isItem or physical                -- physical damage: no spell power
 
     -- Damage ----------------------------------------------------------
     local realSP = noScale and 0 or GetSpellPower(parsed.school)
@@ -557,10 +572,10 @@ local function CalculateSpell(spellID, isItem)
     if not noScale and (parsed.direct > 0 or parsed.dot > 0) then
         dc, oc = GetCoefficients(spellID, name, castTime, parsed)
     end
-    local mult = GetResistMultiplier(parsed.school)
+    local mult = GetResistMultiplier(not physical)
     -- Physical abilities: armor reduces the direct part (bleeds/DoTs ignore armor)
     local armorMult, armor = 1, 0
-    if parsed.direct > 0 and IsPhysicalAbility(spellID, parsed) then
+    if parsed.direct > 0 and physical then
         armorMult, armor = GetArmorMultiplier()
     end
     local direct = parsed.direct > 0 and (parsed.direct + sp * dc) * mult * armorMult or 0
@@ -587,6 +602,7 @@ local function CalculateSpell(spellID, isItem)
         healInstant = healDirect, healTotal = healDirect + healDot,
         realHP = realHP, hpBonus = hpBonus, healDirectCoef = hdc, healDotCoef = hoc,
         comboPoints = comboPoints, armorMult = armorMult, armor = armor,
+        physical = physical, maxRange = maxRange,
     }
 end
 
@@ -1128,6 +1144,9 @@ local function BuildReport()
                     L("  Finisher table: %s | current combo points %s", table.concat(rows, ", "),
                         tostring(d.comboPoints))
                 end
+                L("  Damage type: %s (school in text %s, range %s yd)",
+                    d.physical and "physical (armor)" or "magic (resistance)",
+                    tostring(p.school), tostring(d.maxRange))
                 L("  Parsed damage: direct %.1f, DoT %.1f over %ss, school %s",
                     p.direct, p.dot, tostring(p.duration), tostring(p.school))
                 L("  Parsed heal: direct %.1f, HoT %.1f over %ss | mana +%.1f",
