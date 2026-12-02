@@ -114,8 +114,15 @@ local function ParseMana(text)
         if dur then return tonumber(a) / 100 * BaseManaRegen() * tonumber(dur) end
     end
 
-    -- Evocation (TBC style): "15% of your total mana every 2 sec for 8 sec"
-    s, e, a, b, c = text:find("(%d+)%% of your [%a%s]-mana every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
+    -- Evocation (Forever): "your mana regeneration is active and increased by 1500%. Lasts 8 sec."
+    s, e, a = text:find("mana regeneration[%a%s]-increased by (%d+)%%")
+    if s then
+        local dur = text:match("lasts (%d+%.?%d*) sec") or text:match("for (%d+%.?%d*) sec")
+        if dur then return (1 + tonumber(a) / 100) * BaseManaRegen() * tonumber(dur) end
+    end
+
+    -- "15% of your total mana every 2 sec for 8 sec" / Cannibalize "7% of total mana every 2 sec for 10 sec"
+    s, e, a, b, c = text:find("(%d+)%% of [%a%s]-mana every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
     if s then return tonumber(a) / 100 * MaxMana() * tonumber(c) / tonumber(b) end
 
     -- "restores 60% of your maximum mana"
@@ -157,7 +164,7 @@ local function ParseHeal(text)
 
     -- Percentage of your health (Cannibalize: "7% of total health every 2 sec for 10 sec")
     local maxHP = Safe(UnitHealthMax("player")) or 0
-    s, e, a, b, c = text:find("(%d+)%% of [%a%s]-health every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
+    s, e, a, b, c = text:find("(%d+)%% of [%a%s]-health[^.]-every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
     if s then
         h.dot = tonumber(a) / 100 * maxHP * tonumber(c) / tonumber(b)
         h.duration, h.noScale = tonumber(c), true
@@ -269,9 +276,32 @@ local function ParseWeapon(text)
         b = text:match("causing (%d+) damage")
         if b then return tonumber(b), { perRage = tonumber(a) } end
     end
-    -- Bloodthirst: "45% of your attack power"
+    -- Bloodthirst: "45% of your attack power plus 30"
+    a, b = text:match("(%d+)%% of your attack power plus (%d+)")
+    if a then return tonumber(a) / 100 * AttackPower() + tonumber(b) end
     a = text:match("(%d+)%% of your attack power")
     if a then return tonumber(a) / 100 * AttackPower() end
+    -- Hemorrhage: "100% weapon damage (145% if a dagger is equipped)"
+    a, b = text:match("(%d+)%% weapon damage %((%d+)%% if a dagger is equipped%)")
+    if a then
+        local pct = tonumber(a)
+        local itemID = GetInventoryItemID and GetInventoryItemID("player", 16)
+        if itemID and C_Item and C_Item.GetItemInfoInstant then
+            local _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
+            if classID == 2 and subClassID == 15 then pct = tonumber(b) end
+        end
+        return pct / 100 * WeaponAvg("main")
+    end
+    -- Claw: "140% normal damage plus 27"
+    a, b = text:match("(%d+)%% normal damage plus (%d+)")
+    if a then return tonumber(a) / 100 * WeaponAvg("main") + tonumber(b) end
+    -- Maul: "increases the druid's next attack by 18 damage"
+    a = text:match("next attack by (%d+) damage")
+    if a then return WeaponAvg("main") + tonumber(a) end
+    -- Multi-Shot (Forever): "fires several missiles, hitting 3 targets." (plain ranged damage)
+    if text:find("fires several missiles") and not text:find("additional %d+ damage") then
+        return WeaponAvg("ranged")
+    end
     -- Backstab / Ambush / Shred: "150% weapon damage plus 11", "225% damage plus 54"
     a, b = text:match("(%d+)%% weapon damage plus (%d+)")
     if not a then a, b = text:match("(%d+)%% damage plus (%d+)") end
@@ -310,6 +340,8 @@ local function ParseDescription(desc)
 
     local text = desc:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower()
     text = text:gsub("(%d),(%d)", "%1%2")
+    text = text:gsub("\226\128\147", "-"):gsub("\226\128\148", "-")   -- en/em dash -> "-"
+    text = text:gsub("\194\160", " ")                                   -- non-breaking space
 
     local r = { direct = 0, dot = 0, duration = 0, mana = ParseMana(text) }
     r.heal, text = ParseHeal(text)
