@@ -14,6 +14,7 @@ local DEFAULTS = {
     useResist         = true,   -- reduce by target's level-based resistance
     tooltipIncludesSP = false,  -- set true if Forever tooltips already include spell power
     fontSize          = 11,
+    colors            = {},     -- custom text colour per number: [key] = { r, g, b }
     -- which numbers are shown on the action buttons
     bar = {
         dmgInstant = true,  dmgTotal = true,  dps = false, dmgPerRes = false, spBonus = false,
@@ -491,6 +492,13 @@ local METRICS = {
     { key = "mana",        label = "Mana gained",               color = BLUE,       anchor = "CENTER" },
 }
 
+-- Current colour of a number (custom or default)
+local function GetColor(m)
+    local c = DB.colors and DB.colors[m.key]
+    if type(c) == "table" and c[1] then return c end
+    return m.color
+end
+
 local function Short(x)
     if x >= 100 then return string.format("%d", Round(x)) end
     return string.format("%.1f", x)
@@ -618,7 +626,8 @@ local function LayoutButton(ov, v)
             local x = anchor:find("LEFT") and 2 or (anchor:find("RIGHT") and -2 or 0)
             local fs = ov.fs[m.key]
             fs:SetPoint(anchor, ov, anchor, x, y)
-            fs:SetTextColor(m.color[1], m.color[2], m.color[3])
+            local c = GetColor(m)
+            fs:SetTextColor(c[1], c[2], c[3])
             fs:SetText(v[m.key].bar)
             fs:Show()
         end
@@ -687,8 +696,9 @@ local function AddTooltipLines(tt, slot)
                 tt:AddLine("DamagePerClick", 0.2, 1, 0.6)
                 any = true
             end
+            local c = GetColor(m)
             for _, l in ipairs(v[m.key].tip) do
-                tt:AddDoubleLine(l[1], tostring(l[2]), m.color[1], m.color[2], m.color[3], 1, 1, 1)
+                tt:AddDoubleLine(l[1], tostring(l[2]), c[1], c[2], c[3], 1, 1, 1)
             end
         end
     end
@@ -735,9 +745,37 @@ end
 ---------------------------------------------------------------------------
 local settingsFrame
 
+-- Opens Blizzard's colour wheel (with brightness slider)
+local function OpenColorPicker(c, onChange, onCancel)
+    local cp = ColorPickerFrame
+    if not cp then return end
+    cp:SetFrameStrata("FULLSCREEN_DIALOG")
+    if cp.SetupColorPickerAndShow then
+        cp:SetupColorPickerAndShow({
+            r = c[1], g = c[2], b = c[3],
+            hasOpacity = false,
+            swatchFunc = function()
+                local r, g, b = cp:GetColorRGB()
+                onChange(r, g, b)
+            end,
+            cancelFunc = function() onCancel() end,
+        })
+    else                                    -- older client API
+        cp.hasOpacity = false
+        cp.func = function()
+            local r, g, b = cp:GetColorRGB()
+            onChange(r, g, b)
+        end
+        cp.cancelFunc = function() onCancel() end
+        cp:SetColorRGB(c[1], c[2], c[3])
+        cp:Hide()
+        cp:Show()
+    end
+end
+
 local function BuildSettings()
     local fr = CreateFrame("Frame", "DamagePerClickSettings", UIParent, "BasicFrameTemplateWithInset")
-    fr:SetWidth(380)
+    fr:SetWidth(430)
     fr:SetPoint("CENTER")
     fr:SetFrameStrata("DIALOG")
     fr:SetMovable(true)
@@ -752,7 +790,8 @@ local function BuildSettings()
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
     title:SetText("DamagePerClick")
 
-    local COL_BUTTON, COL_TIP = 252, 312     -- x of the two checkbox columns
+    local COL_BUTTON, COL_TIP, COL_COLOR = 252, 312, 376   -- x of the columns
+    local swatches = {}
     local y = -34
     local checks = {}
 
@@ -796,6 +835,7 @@ local function BuildSettings()
     Text(16, y, "Number", "GameFontNormal")
     Text(COL_BUTTON - 6, y, "Button", "GameFontNormal")
     Text(COL_TIP - 6, y, "Tooltip", "GameFontNormal")
+    Text(COL_COLOR - 8, y, "Colour", "GameFontNormal")
     y = y - 20
 
     -- Master switches
@@ -806,7 +846,43 @@ local function BuildSettings()
 
     -- One row per number
     for _, m in ipairs(METRICS) do
-        Text(24, y - 5, m.label, nil, m.color)
+        local label = Text(24, y - 5, m.label, nil, GetColor(m))
+
+        -- colour square: click to open the colour wheel
+        local sw = CreateFrame("Button", nil, fr)
+        sw:SetSize(18, 18)
+        sw:SetPoint("TOPLEFT", COL_COLOR, y - 3)
+        local border = sw:CreateTexture(nil, "BACKGROUND")
+        border:SetAllPoints()
+        border:SetColorTexture(0.85, 0.85, 0.85)
+        local fill = sw:CreateTexture(nil, "ARTWORK")
+        fill:SetPoint("TOPLEFT", 1, -1)
+        fill:SetPoint("BOTTOMRIGHT", -1, 1)
+        local function Refresh()
+            local c = GetColor(m)
+            fill:SetColorTexture(c[1], c[2], c[3])
+            label:SetTextColor(c[1], c[2], c[3])
+        end
+        local function Apply(r, g, b)
+            DB.colors[m.key] = { r, g, b }
+            Refresh()
+            RequestUpdate()
+        end
+        sw:SetScript("OnClick", function()
+            local c = GetColor(m)
+            local prev = { c[1], c[2], c[3] }
+            OpenColorPicker(prev, Apply, function() Apply(prev[1], prev[2], prev[3]) end)
+        end)
+        sw:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(m.label)
+            GameTooltip:AddLine("Click to choose a colour", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        sw:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        Refresh()
+        table.insert(swatches, Refresh)
+
         Check("bar", m.key, COL_BUTTON, y)
         Check("tip", m.key, COL_TIP, y)
         y = y - 24
@@ -832,6 +908,18 @@ local function BuildSettings()
     y = y - 32
 
     -- Calculation options
+    -- Reset colours
+    local reset = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    reset:SetSize(110, 20)
+    reset:SetText("Reset colours")
+    reset:SetPoint("TOPLEFT", 16, y)
+    reset:SetScript("OnClick", function()
+        DB.colors = {}
+        for _, refresh in ipairs(swatches) do refresh() end
+        RequestUpdate()
+    end)
+    y = y - 32
+
     Text(16, y, "Calculation", "GameFontNormal")
     y = y - 22
     Text(24, y - 5, "Include target level resistance")
@@ -844,6 +932,7 @@ local function BuildSettings()
     fr:SetHeight(-y + 10)
     fr:SetScript("OnShow", function()
         for _, c in ipairs(checks) do c.cb:SetChecked(Get(c.tbl, c.key)) end
+        for _, refresh in ipairs(swatches) do refresh() end
         sizeLabel:SetText("Font size on buttons: " .. DB.fontSize)
     end)
     return fr
