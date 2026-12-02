@@ -1,0 +1,950 @@
+-- DamagePerClick
+-- Shows expected spell numbers (damage, healing, mana, DPS ...) on your action
+-- bar buttons and in their mouseover tooltip. Every number can be switched on
+-- or off separately for the button and for the tooltip in the settings window.
+-- Damage = tooltip base damage + spell power * coefficient, reduced by the
+-- target's level-based resistance.
+
+local ADDON = ...
+local DB
+
+local DEFAULTS = {
+    enabled           = true,   -- master switch: numbers on action buttons
+    tooltipEnabled    = true,   -- master switch: tooltip section
+    useResist         = true,   -- reduce by target's level-based resistance
+    tooltipIncludesSP = false,  -- set true if Forever tooltips already include spell power
+    fontSize          = 11,
+    -- which numbers are shown on the action buttons
+    bar = {
+        dmgInstant = true,  dmgTotal = true,  dps = false, dmgPerRes = false, spBonus = false,
+        healInstant = true, healTotal = true, hps = false, healPerRes = false, hpBonus = false,
+        mana = true,
+    },
+    -- which numbers are shown in the mouseover tooltip
+    tip = {
+        dmgInstant = true,  dmgTotal = true,  dps = true,  dmgPerRes = true,  spBonus = true,
+        healInstant = true, healTotal = true, hps = true,  healPerRes = true,  hpBonus = true,
+        mana = true,
+    },
+}
+
+---------------------------------------------------------------------------
+-- Optional exact coefficients per spell name (overrides the formula).
+-- Example:  ["Shadow Word: Pain"] = { dot = 1.10 },
+--           ["Flame Shock"]       = { direct = 0.15, dot = 0.52 },
+---------------------------------------------------------------------------
+local OVERRIDES = {
+}
+
+local SCHOOLS = { holy = 2, fire = 3, nature = 4, frost = 5, shadow = 6, arcane = 7 }
+
+local BAR_PREFIXES = {
+    "ActionButton",
+    "MultiBarBottomLeftButton",
+    "MultiBarBottomRightButton",
+    "MultiBarRightButton",
+    "MultiBarLeftButton",
+    "MultiBar5Button",
+    "MultiBar6Button",
+    "MultiBar7Button",
+}
+
+local buttons = {}
+
+---------------------------------------------------------------------------
+-- Helpers
+---------------------------------------------------------------------------
+local function Print(msg)
+    print("|cff33ff99DamagePerClick|r: " .. tostring(msg))
+end
+
+-- Midnight-era "secret values" can't be used in addon math during combat.
+local function Safe(v)
+    if v ~= nil and issecretvalue and issecretvalue(v) then return nil end
+    return v
+end
+
+local function Round(x)
+    return math.floor(x + 0.5)
+end
+
+---------------------------------------------------------------------------
+-- Tooltip parsing
+---------------------------------------------------------------------------
+local function Blank(text, s, e)
+    return text:sub(1, s - 1) .. string.rep("#", e - s + 1) .. text:sub(e + 1)
+end
+
+-- True if the mana amount at position s is taken from an enemy (Mana Burn etc.)
+local function IsManaLoss(text, s)
+    local before = text:sub(math.max(1, s - 14), s - 1)
+    if before:find("destroy") or before:find("burn") or before:find("drain") then return true end
+    local after = text:sub(s):match("^%d+ mana(%s*%a*)")
+    return after and after:find("per") ~= nil
+end
+
+local function MaxMana()
+    return Safe(UnitPowerMax("player", 0)) or 0
+end
+
+local function BaseManaRegen()
+    if not GetManaRegen then return 0 end
+    local base = Safe(GetManaRegen())
+    return base or 0
+end
+
+-- Mana the player gains from one use of the spell/item (0 if none)
+local function ParseMana(text)
+    local s, e, a, b, c
+
+    -- Evocation (classic): "1500% of your normal mana regeneration ... lasts 8 sec"
+    s, e, a = text:find("(%d+)%% of your normal mana regeneration")
+    if s then
+        local dur = text:match("lasts (%d+%.?%d*) sec") or text:match("for (%d+%.?%d*) sec")
+        if dur then return tonumber(a) / 100 * BaseManaRegen() * tonumber(dur) end
+    end
+
+    -- Evocation (TBC style): "15% of your total mana every 2 sec for 8 sec"
+    s, e, a, b, c = text:find("(%d+)%% of your [%a%s]-mana every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
+    if s then return tonumber(a) / 100 * MaxMana() * tonumber(c) / tonumber(b) end
+
+    -- "restores 60% of your maximum mana"
+    s, e, a = text:find("(%d+)%% of your [%a%s]-mana")
+    if s and not IsManaLoss(text, s) then return tonumber(a) / 100 * MaxMana() end
+
+    -- Drain Mana / totems: "50 mana every 1 sec ... lasts 5 sec"
+    s, e, a, b = text:find("(%d+) mana every (%d+%.?%d*) sec")
+    if s and not IsManaLoss(text, s) then
+        local rest = text:sub(e + 1)
+        local dur = rest:match("for (%d+%.?%d*) sec") or rest:match("lasts (%d+%.?%d*) sec")
+        if dur then return tonumber(a) * tonumber(dur) / tonumber(b) end
+    end
+
+    -- Mana gems / potions: "restores 375 to 425 mana"
+    s, e, a, b = text:find("(%d+) to (%d+) mana")
+    if s and not IsManaLoss(text, s) then return (tonumber(a) + tonumber(b)) / 2 end
+
+    -- Life Tap etc.: "converts 38 health into 38 mana" / "restores 50 mana"
+    s, e, a = text:find("(%d+) mana")
+    if s and not IsManaLoss(text, s) then return tonumber(a) end
+
+    return 0
+end
+
+-- Healing. Returns { direct, dot, duration } and the text with heal parts blanked
+local function ParseHeal(text)
+    local h = { direct = 0, dot = 0, duration = 0 }
+    if not (text:find("heal") or text:find("restore")) then return h, text end
+    local s, e, a, b
+
+    -- Heal over time
+    s, e, a, b = text:find("heals? the target of (%d+) damage over (%d+%.?%d*) sec")  -- Renew
+    if not s then s, e, a, b = text:find("another (%d+) over (%d+%.?%d*) sec") end      -- Regrowth
+    if not s then s, e, a, b = text:find("heals?[%a%s]-for (%d+) over (%d+%.?%d*) sec") end -- Rejuvenation
+    if not s then s, e, a, b = text:find("restores? (%d+) health over (%d+%.?%d*) sec") end -- bandage
+    if s then
+        h.dot, h.duration = tonumber(a), tonumber(b)
+        text = Blank(text, s, e)
+    end
+
+    -- Direct heal, range
+    s, e, a, b = text:find("restores? (%d+) to (%d+) health")                         -- potions
+    if not s and text:find("heal") then
+        local pos = 1
+        while true do
+            local s2, e2, a2, b2 = text:find("for (%d+) to (%d+)", pos)               -- "heals ... for 47 to 58"
+            if not s2 then break end
+            if not text:sub(e2 + 1, e2 + 25):match("^%s*%a*%s*damage") then
+                s, e, a, b = s2, e2, a2, b2
+                break
+            end
+            pos = e2 + 1
+        end
+    end
+    if s then
+        h.direct = (tonumber(a) + tonumber(b)) / 2
+        text = Blank(text, s, e)
+    else
+        -- Direct heal, single value
+        s, e, a = text:find("restores? (%d+) life")                                     -- healthstone
+        if not s then s, e, a = text:find("restores? (%d+) health") end
+        if not s then
+            s, e, a = text:find("heals?[%a%s]-for (%d+)")
+            if s then
+                local nxt = text:sub(e + 1, e + 20)
+                if nxt:match("^ to") or nxt:match("^ over") or nxt:match("^%%")
+                   or nxt:match("^%s*%a*%s*damage") then s = nil end
+            end
+        end
+        if s then
+            h.direct = tonumber(a)
+            text = Blank(text, s, e)
+        end
+    end
+    return h, text
+end
+
+-- Returns { direct = avg instant dmg, dot = total periodic dmg,
+--           duration = sec, school = index or nil }  or nil
+local function ParseDescription(desc)
+    if not desc or desc == "" then return nil end
+
+    local text = desc:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower()
+    text = text:gsub("(%d),(%d)", "%1%2")
+
+    local r = { direct = 0, dot = 0, duration = 0, mana = ParseMana(text) }
+    r.heal, text = ParseHeal(text)
+    local function NoteSchool(word)
+        if not r.school and word and SCHOOLS[word] then r.school = SCHOOLS[word] end
+    end
+
+    local s, e, a, b, c, d
+
+    -- 1) Periodic, written per tick ------------------------------------
+    -- "26 arcane damage each second for 3 sec"
+    s, e, a, b, c = text:find("(%d+)%s+(%a*)%s*damage each second for (%d+%.?%d*) sec")
+    if s then
+        r.duration = tonumber(c); r.dot = tonumber(a) * r.duration
+        NoteSchool(b); text = Blank(text, s, e)
+    else
+        -- "10 shadow damage every 3 sec for 15 sec" / "... every 1 sec. lasts 5 sec"
+        s, e, a, b, c, d = text:find("(%d+)%s+(%a*)%s*damage every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
+        if not s then
+            s, e, a, b, c, d = text:find("(%d+)%s+(%a*)%s*damage every (%d+%.?%d*) sec.-lasts (%d+%.?%d*) sec")
+        end
+        if s then
+            r.duration = tonumber(d); r.dot = tonumber(a) * r.duration / tonumber(c)
+            NoteSchool(b); text = Blank(text, s, e)
+        else
+            -- Drain Life: "transfers 10 health every 1 sec ... lasts 5 sec"
+            s, e, a, c, d = text:find("(%d+) health every (%d+%.?%d*) sec.-lasts (%d+%.?%d*) sec")
+            if s then
+                r.duration = tonumber(d); r.dot = tonumber(a) * r.duration / tonumber(c)
+                r.school = r.school or SCHOOLS.shadow; text = Blank(text, s, e)
+            end
+        end
+    end
+
+    -- 2) Periodic, written as a total: "30 shadow damage over 18 sec" ---
+    if r.dot == 0 then
+        s, e, a, b, c = text:find("(%d+)%s+(%a*)%s*damage[%a%s]-over (%d+%.?%d*) sec")
+        if s then
+            r.dot = tonumber(a); r.duration = tonumber(c)
+            NoteSchool(b); text = Blank(text, s, e)
+        end
+    end
+
+    -- 3) Direct range: "13 to 18 shadow damage" -------------------------
+    s, e, a, b, c = text:find("(%d+) to (%d+)%s+(%a*)%s*damage")
+    if s then
+        r.direct = (tonumber(a) + tonumber(b)) / 2
+        NoteSchool(c); text = Blank(text, s, e)
+    else
+        -- 4) Direct single value: "25 fire damage immediately" ----------
+        s, e, a, b = text:find("(%d+)%s+(%a*)%s*damage")
+        local before = s and text:sub(math.max(1, s - 12), s - 1) or ""
+        if s and not (before:find("absorb") or before:find("reduc") or before:find("prevent")) then
+            r.direct = tonumber(a)
+            NoteSchool(b); text = Blank(text, s, e)
+        end
+    end
+
+    if r.direct == 0 and r.dot == 0 and r.mana == 0
+       and r.heal.direct == 0 and r.heal.dot == 0 then return nil end
+    return r
+end
+
+---------------------------------------------------------------------------
+-- Spell data
+---------------------------------------------------------------------------
+local function GetSpellData(spellID)
+    local name, castTime
+    if C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(spellID)
+        if info then name, castTime = info.name, info.castTime end
+    elseif GetSpellInfo then
+        local _
+        name, _, _, castTime = GetSpellInfo(spellID)
+    end
+
+    local desc
+    if C_Spell and C_Spell.GetSpellDescription then
+        desc = C_Spell.GetSpellDescription(spellID)
+    elseif GetSpellDescription then
+        desc = GetSpellDescription(spellID)
+    end
+    return name, Safe(castTime) or 0, Safe(desc)
+end
+
+local function IsChanneled(spellID)
+    if not (C_TooltipInfo and C_TooltipInfo.GetSpellByID) then return false end
+    local ok, data = pcall(C_TooltipInfo.GetSpellByID, spellID)
+    if not ok or not data or not data.lines then return false end
+    for _, line in ipairs(data.lines) do
+        local t = Safe(line.leftText)
+        if t and t:lower():find("channeled") then return true end
+        t = Safe(line.rightText)
+        if t and t:lower():find("channeled") then return true end
+    end
+    return false
+end
+
+local function LowLevelPenalty(spellID)
+    if not (C_Spell and C_Spell.GetSpellLevelLearned) then return 1 end
+    local ok, lvl = pcall(C_Spell.GetSpellLevelLearned, spellID)
+    lvl = ok and Safe(lvl)
+    if lvl and lvl > 0 and lvl < 20 then
+        return 1 - (20 - lvl) * 0.0375
+    end
+    return 1
+end
+
+-- Classic-style spell power coefficients.
+local function GetCoefficients(spellID, name, castTimeMs, parsed)
+    local o = name and OVERRIDES[name]
+    if o then return o.direct or 0, o.dot or 0 end
+
+    local castSec = math.max((castTimeMs or 0) / 1000, 1.5) -- instants count as 1.5 s
+    local ct = castSec / 3.5
+    local dotC = (parsed.duration or 0) / 15
+    local directCoef, dotCoef = 0, 0
+
+    if parsed.dot > 0 and IsChanneled(spellID) then
+        dotCoef = (parsed.duration or 0) / 3.5
+        directCoef = parsed.direct > 0 and ct or 0
+    elseif parsed.direct > 0 and parsed.dot > 0 then
+        -- hybrid spell: split the budget between the two parts
+        directCoef = (ct * ct) / (ct + dotC)
+        dotCoef    = (dotC * dotC) / (ct + dotC)
+    elseif parsed.direct > 0 then
+        directCoef = ct
+    else
+        dotCoef = dotC
+    end
+
+    local p = LowLevelPenalty(spellID)
+    return directCoef * p, dotCoef * p
+end
+
+local function GetSpellPower(school)
+    if not GetSpellBonusDamage then return 0 end
+    if school then return Safe(GetSpellBonusDamage(school)) or 0 end
+    local best = 0                         -- unknown school: best caster school
+    for i = 2, 7 do
+        local v = Safe(GetSpellBonusDamage(i)) or 0
+        if v > best then best = v end
+    end
+    return best
+end
+
+local function GetHealingPower()
+    if not GetSpellBonusHealing then return 0 end
+    return Safe(GetSpellBonusHealing()) or 0
+end
+
+-- Average partial-resist reduction from the target's level-based resistance.
+local function GetResistMultiplier(school)
+    if not DB.useResist or not school then return 1 end
+    if not UnitExists("target") or not UnitCanAttack("player", "target") then return 1 end
+    local pl = Safe(UnitLevel("player"))
+    local tl = Safe(UnitLevel("target"))
+    if not pl or not tl or pl < 1 then return 1 end
+    if tl == -1 then tl = pl + 3 end      -- ?? / boss
+    local diff = tl - pl
+    if diff <= 0 then return 1 end
+    local resistance = diff * 8
+    local avg = math.min(0.75, 0.75 * resistance / (pl * 5))
+    return 1 - avg
+end
+
+-- Returns instant, total, breakdown   (or nil)
+local function CalculateSpell(spellID, isItem)
+    local name, castTime, desc = GetSpellData(spellID)
+    local parsed = ParseDescription(desc)
+    if not parsed then return nil end
+
+    -- Damage ----------------------------------------------------------
+    local realSP = isItem and 0 or GetSpellPower(parsed.school)
+    local sp = DB.tooltipIncludesSP and 0 or realSP
+    local dc, oc = 0, 0
+    if not isItem and (parsed.direct > 0 or parsed.dot > 0) then
+        dc, oc = GetCoefficients(spellID, name, castTime, parsed)
+    end
+    local mult = GetResistMultiplier(parsed.school)
+    local direct = parsed.direct > 0 and (parsed.direct + sp * dc) * mult or 0
+    local dot    = parsed.dot    > 0 and (parsed.dot    + sp * oc) * mult or 0
+    local spBonus = realSP * ((parsed.direct > 0 and dc or 0) + (parsed.dot > 0 and oc or 0)) * mult
+
+    -- Healing ---------------------------------------------------------
+    local h = parsed.heal
+    local realHP, hdc, hoc, healDirect, healDot = 0, 0, 0, 0, 0
+    if h.direct > 0 or h.dot > 0 then
+        realHP = isItem and 0 or GetHealingPower()
+        local hp = DB.tooltipIncludesSP and 0 or realHP
+        if not isItem then hdc, hoc = GetCoefficients(spellID, name, castTime, h) end
+        healDirect = h.direct > 0 and h.direct + hp * hdc or 0
+        healDot    = h.dot    > 0 and h.dot    + hp * hoc or 0
+    end
+    local hpBonus = realHP * ((h.direct > 0 and hdc or 0) + (h.dot > 0 and hoc or 0))
+
+    return direct, direct + dot, {
+        name = name, parsed = parsed, sp = sp, directCoef = dc, dotCoef = oc,
+        mult = mult, castTime = castTime, direct = direct, dot = dot,
+        mana = parsed.mana or 0,
+        realSP = realSP, spBonus = spBonus,
+        healInstant = healDirect, healTotal = healDirect + healDot,
+        realHP = realHP, hpBonus = hpBonus,
+    }
+end
+
+---------------------------------------------------------------------------
+-- Action bar labels
+---------------------------------------------------------------------------
+local function GetActionSlot(button)
+    local slot = button.action
+    if not slot and button.CalculateAction then
+        local ok, v = pcall(button.CalculateAction, button)
+        if ok then slot = v end
+    end
+    return slot
+end
+
+local function GetItemSpellID(itemID)
+    local getter = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+    if not getter or not itemID then return nil end
+    local _, spellID = getter(itemID)
+    return spellID
+end
+
+-- Returns spellID, isItem
+local function GetActionSpellID(slot)
+    if not slot or not HasAction(slot) then return nil end
+    local actionType, id, subType = GetActionInfo(slot)
+    if actionType == "spell" then return id end
+    if actionType == "item" then
+        local sid = GetItemSpellID(id)
+        if sid then return sid, true end
+    end
+    if actionType == "macro" then
+        if subType == "spell" then return id end
+        if subType == "item" then
+            local sid = GetItemSpellID(id)
+            if sid then return sid, true end
+        end
+        if GetMacroSpell then return GetMacroSpell(id) end
+    end
+    return nil
+end
+
+---------------------------------------------------------------------------
+-- Resource cost & cast time helpers
+---------------------------------------------------------------------------
+local POWER_NAMES = { [0] = "Mana", [1] = "Rage", [3] = "Energy" }
+
+local function GetResourceCosts(spellID)
+    local costs = {}
+    if not (C_Spell and C_Spell.GetSpellPowerCost) then return costs end
+    local ok, list = pcall(C_Spell.GetSpellPowerCost, spellID)
+    if not ok or type(list) ~= "table" then return costs end
+    for _, c in ipairs(list) do
+        local ptype = Safe(c.type)
+        local cost = Safe(c.cost) or 0
+        if cost == 0 and Safe(c.costPercent) and ptype == 0 then
+            cost = c.costPercent / 100 * MaxMana()
+        end
+        if ptype and POWER_NAMES[ptype] and cost > 0 then
+            table.insert(costs, { name = POWER_NAMES[ptype], cost = cost })
+        end
+    end
+    return costs
+end
+
+-- Seconds one use of the spell occupies you (for DPS / HPS)
+local function GetUseTime(spellID, d, duration)
+    local castSec, how = (d.castTime or 0) / 1000, "cast"
+    if castSec <= 0 and duration > 0 and IsChanneled(spellID) then
+        castSec, how = duration, "channel"
+    end
+    if castSec < 1.5 then castSec, how = 1.5, "GCD" end   -- instants: one global cooldown
+    return castSec, how
+end
+
+---------------------------------------------------------------------------
+-- The numbers. Each has a colour and a spot on the action button; numbers
+-- sharing a spot are stacked.
+---------------------------------------------------------------------------
+local WHITE, GOLD, LIGHTGOLD = { 1, 1, 1 }, { 1, 0.82, 0 }, { 1, 0.93, 0.6 }
+local GREEN, LIGHTGREEN, BLUE = { 0.2, 1, 0.2 }, { 0.7, 1, 0.7 }, { 0.25, 0.6, 1 }
+local GREY = { 0.6, 0.6, 0.6 }
+
+local METRICS = {
+    { key = "dmgInstant",  label = "Instant damage",            color = WHITE,      anchor = "CENTER" },
+    { key = "dmgTotal",    label = "Total damage",              color = GOLD,       anchor = "BOTTOMLEFT" },
+    { key = "dps",         label = "DPS",                       color = GOLD,       anchor = "TOPLEFT" },
+    { key = "dmgPerRes",   label = "Damage per Mana/Rage/Energy", color = GOLD,     anchor = "BOTTOMRIGHT" },
+    { key = "spBonus",     label = "Bonus from spell power",    color = LIGHTGOLD,  anchor = "TOPLEFT" },
+    { key = "healInstant", label = "Instant healing",           color = LIGHTGREEN, anchor = "CENTER" },
+    { key = "healTotal",   label = "Total healing",             color = GREEN,      anchor = "BOTTOMLEFT" },
+    { key = "hps",         label = "HPS",                       color = GREEN,      anchor = "TOPLEFT" },
+    { key = "healPerRes",  label = "Healing per Mana/Rage/Energy", color = GREEN,   anchor = "BOTTOMRIGHT" },
+    { key = "hpBonus",     label = "Bonus from healing power",  color = LIGHTGREEN, anchor = "TOPLEFT" },
+    { key = "mana",        label = "Mana gained",               color = BLUE,       anchor = "CENTER" },
+}
+
+local function Short(x)
+    if x >= 100 then return string.format("%d", Round(x)) end
+    return string.format("%.1f", x)
+end
+
+-- Returns { [metricKey] = { bar = "text", tip = { {left, right}, ... } } }, breakdown
+local function BuildMetrics(spellID, isItem)
+    local _, total, d = CalculateSpell(spellID, isItem)
+    if not d then return nil end
+    local v = {}
+    local costs
+    local function Costs()
+        costs = costs or GetResourceCosts(spellID)
+        return costs
+    end
+
+    -- Damage
+    local i, t = Round(d.direct), Round(d.direct + d.dot)
+    if t > 0 then
+        local hybrid = i > 0 and t > i
+        if hybrid then
+            v.dmgInstant = { bar = i, tip = { { "Instant damage", i } } }
+        end
+        v.dmgTotal = { bar = t, tip = { { "Total damage",
+            hybrid and string.format("%d  (%d + %d DoT)", t, i, t - i) or t } } }
+
+        local sec, how = GetUseTime(spellID, d, d.parsed.duration)
+        v.dps = { bar = Short(total / sec),
+                  tip = { { "DPS", string.format("%.1f  (%.1f s %s)", total / sec, sec, how) } } }
+
+        if #Costs() > 0 then
+            local tip = {}
+            for _, c in ipairs(Costs()) do
+                table.insert(tip, { "Damage per " .. c.name, string.format("%.2f", total / c.cost) })
+            end
+            v.dmgPerRes = { bar = Short(total / Costs()[1].cost), tip = tip }
+        end
+        if d.realSP > 0 and d.spBonus > 0 then
+            v.spBonus = { bar = "+" .. Round(d.spBonus), tip = { { "From spell power",
+                string.format("+%d  (%d SP)", Round(d.spBonus), d.realSP) } } }
+        end
+    end
+
+    -- Healing
+    local hi, ht = Round(d.healInstant), Round(d.healTotal)
+    if ht > 0 then
+        local hybrid = hi > 0 and ht > hi
+        if hybrid then
+            v.healInstant = { bar = hi, tip = { { "Instant healing", hi } } }
+        end
+        v.healTotal = { bar = ht, tip = { { "Total healing",
+            hybrid and string.format("%d  (%d + %d HoT)", ht, hi, ht - hi) or ht } } }
+
+        local sec, how = GetUseTime(spellID, d, d.parsed.heal.duration)
+        v.hps = { bar = Short(d.healTotal / sec),
+                  tip = { { "HPS", string.format("%.1f  (%.1f s %s)", d.healTotal / sec, sec, how) } } }
+
+        if #Costs() > 0 then
+            local tip = {}
+            for _, c in ipairs(Costs()) do
+                table.insert(tip, { "Healing per " .. c.name, string.format("%.2f", d.healTotal / c.cost) })
+            end
+            v.healPerRes = { bar = Short(d.healTotal / Costs()[1].cost), tip = tip }
+        end
+        if d.realHP > 0 and d.hpBonus > 0 then
+            v.hpBonus = { bar = "+" .. Round(d.hpBonus), tip = { { "From healing power",
+                string.format("+%d  (%d HP)", Round(d.hpBonus), d.realHP) } } }
+        end
+    end
+
+    -- Mana
+    if d.mana > 0 then
+        v.mana = { bar = Round(d.mana), tip = { { "Mana gained", Round(d.mana) } } }
+    end
+
+    return v, d
+end
+
+---------------------------------------------------------------------------
+-- Numbers on the action buttons
+---------------------------------------------------------------------------
+local function StyleLabels(ov)
+    local font = NumberFontNormal and NumberFontNormal:GetFont() or STANDARD_TEXT_FONT
+    for _, fs in pairs(ov.fs) do fs:SetFont(font, DB.fontSize, "OUTLINE") end
+end
+
+local function CreateOverlay(button)
+    local ov = CreateFrame("Frame", nil, button)
+    ov:SetAllPoints(button)
+    ov:SetFrameLevel(button:GetFrameLevel() + 5)
+    ov.fs = {}
+    for _, m in ipairs(METRICS) do
+        ov.fs[m.key] = ov:CreateFontString(nil, "OVERLAY")
+    end
+    StyleLabels(ov)
+    button.DPC = ov
+    return ov
+end
+
+local function LayoutButton(ov, v)
+    for _, fs in pairs(ov.fs) do fs:Hide(); fs:ClearAllPoints() end
+    if not v then return end
+
+    local stacks, order = {}, {}
+    for _, m in ipairs(METRICS) do
+        if DB.bar[m.key] and v[m.key] then
+            if not stacks[m.anchor] then stacks[m.anchor] = {}; table.insert(order, m.anchor) end
+            table.insert(stacks[m.anchor], m)
+        end
+    end
+
+    local lh = DB.fontSize + 1
+    for _, anchor in ipairs(order) do
+        local list = stacks[anchor]
+        local n = #list
+        for idx, m in ipairs(list) do
+            local y
+            if anchor == "CENTER" then
+                y = ((n + 1) / 2 - idx) * lh          -- centred block, first on top
+            elseif anchor:find("^TOP") then
+                y = -2 - (idx - 1) * lh               -- grows downwards
+            else
+                y = 2 + (idx - 1) * lh                -- first one at the very bottom
+            end
+            local x = anchor:find("LEFT") and 2 or (anchor:find("RIGHT") and -2 or 0)
+            local fs = ov.fs[m.key]
+            fs:SetPoint(anchor, ov, anchor, x, y)
+            fs:SetTextColor(m.color[1], m.color[2], m.color[3])
+            fs:SetText(v[m.key].bar)
+            fs:Show()
+        end
+    end
+end
+
+local function UpdateButton(button)
+    local ov = button.DPC
+    if not ov then return end
+    if not DB.enabled then LayoutButton(ov, nil); return end
+    local spellID, isItem = GetActionSpellID(GetActionSlot(button))
+    if not spellID then LayoutButton(ov, nil); return end
+    local v = BuildMetrics(spellID, isItem)
+    if not v and Spell and Spell.CreateFromSpellID then
+        -- description may not be cached yet; retry once it loads
+        local spell = Spell:CreateFromSpellID(spellID)
+        if spell and not spell:IsSpellDataCached() then
+            spell:ContinueOnSpellLoad(function() UpdateButton(button) end)
+        end
+    end
+    LayoutButton(ov, v)
+end
+
+local function UpdateAll()
+    for _, button in ipairs(buttons) do UpdateButton(button) end
+end
+
+local pending = false
+local function RequestUpdate()
+    if pending then return end
+    pending = true
+    C_Timer.After(0.1, function()
+        pending = false
+        UpdateAll()
+    end)
+end
+
+local function CollectButtons()
+    for _, prefix in ipairs(BAR_PREFIXES) do
+        for i = 1, 12 do
+            local b = _G[prefix .. i]
+            if b and not b.DPC then
+                CreateOverlay(b)
+                table.insert(buttons, b)
+                if b.UpdateAction then hooksecurefunc(b, "UpdateAction", RequestUpdate) end
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Mouseover tooltip
+---------------------------------------------------------------------------
+local function AddTooltipLines(tt, slot)
+    if not DB or not DB.tooltipEnabled then return end
+    local spellID, isItem = GetActionSpellID(slot)
+    if not spellID then return end
+    local v, d = BuildMetrics(spellID, isItem)
+    if not v then return end
+
+    local any = false
+    for _, m in ipairs(METRICS) do
+        if DB.tip[m.key] and v[m.key] then
+            if not any then
+                tt:AddLine(" ")
+                tt:AddLine("DamagePerClick", 0.2, 1, 0.6)
+                any = true
+            end
+            for _, l in ipairs(v[m.key].tip) do
+                tt:AddDoubleLine(l[1], tostring(l[2]), m.color[1], m.color[2], m.color[3], 1, 1, 1)
+            end
+        end
+    end
+    if not any then return end
+    if d.mult < 1 and Round(d.direct + d.dot) > 0 then
+        tt:AddLine(string.format("Incl. %.0f%% avg. resist vs. target level", (1 - d.mult) * 100),
+            GREY[1], GREY[2], GREY[3])
+    end
+    tt:Show()
+end
+
+local function HookTooltip()
+    if GameTooltip and GameTooltip.SetAction then
+        hooksecurefunc(GameTooltip, "SetAction", function(tt, slot)
+            pcall(AddTooltipLines, tt, slot)
+        end)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Debug
+---------------------------------------------------------------------------
+local function Debug()
+    local seen = {}
+    Print("Breakdown per spell on your bars:")
+    for _, button in ipairs(buttons) do
+        local id, isItem = GetActionSpellID(GetActionSlot(button))
+        if id and not seen[id] then
+            seen[id] = true
+            local instant, total, d = CalculateSpell(id, isItem)
+            if d then
+                print(string.format(
+                    "  %s (%d): base %.0f + %.0f DoT over %ss | school %s | SP %d | coef %.3f / %.3f | resist x%.2f => %d / %d | mana +%d",
+                    d.name or "?", id, d.parsed.direct, d.parsed.dot, d.parsed.duration,
+                    tostring(d.parsed.school), d.sp, d.directCoef, d.dotCoef, d.mult,
+                    Round(instant), Round(total), Round(d.mana)))
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Settings window (opened from the addon compartment by the minimap)
+---------------------------------------------------------------------------
+local settingsFrame
+
+local function BuildSettings()
+    local fr = CreateFrame("Frame", "DamagePerClickSettings", UIParent, "BasicFrameTemplateWithInset")
+    fr:SetWidth(380)
+    fr:SetPoint("CENTER")
+    fr:SetFrameStrata("DIALOG")
+    fr:SetMovable(true)
+    fr:EnableMouse(true)
+    fr:RegisterForDrag("LeftButton")
+    fr:SetScript("OnDragStart", fr.StartMoving)
+    fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
+    fr:Hide()
+    table.insert(UISpecialFrames, "DamagePerClickSettings")   -- close with Esc
+
+    local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
+    title:SetText("DamagePerClick")
+
+    local COL_BUTTON, COL_TIP = 252, 312     -- x of the two checkbox columns
+    local y = -34
+    local checks = {}
+
+    local function Text(x, yy, text, font, color)
+        local fs = fr:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
+        fs:SetPoint("TOPLEFT", x, yy)
+        fs:SetText(text)
+        if color then fs:SetTextColor(color[1], color[2], color[3]) end
+        return fs
+    end
+
+    local function Check(tbl, key, x, yy)
+        local cb = CreateFrame("CheckButton", nil, fr, "UICheckButtonTemplate")
+        cb:SetSize(24, 24)
+        cb:SetPoint("TOPLEFT", x, yy)
+        cb:SetScript("OnClick", function(self)
+            DB[tbl][key] = self:GetChecked() and true or false
+            RequestUpdate()
+        end)
+        table.insert(checks, { cb = cb, tbl = tbl, key = key })
+        return cb
+    end
+
+    -- Proxy so Check() can also bind top-level DB keys
+    local ROOT = "root"
+    local function Get(tbl, key) return tbl == ROOT and DB[key] or DB[tbl][key] end
+
+    local function RootCheck(key, x, yy)
+        local cb = CreateFrame("CheckButton", nil, fr, "UICheckButtonTemplate")
+        cb:SetSize(24, 24)
+        cb:SetPoint("TOPLEFT", x, yy)
+        cb:SetScript("OnClick", function(self)
+            DB[key] = self:GetChecked() and true or false
+            RequestUpdate()
+        end)
+        table.insert(checks, { cb = cb, tbl = ROOT, key = key })
+        return cb
+    end
+
+    -- Header row: Number | Button | Tooltip
+    Text(16, y, "Number", "GameFontNormal")
+    Text(COL_BUTTON - 6, y, "Button", "GameFontNormal")
+    Text(COL_TIP - 6, y, "Tooltip", "GameFontNormal")
+    y = y - 20
+
+    -- Master switches
+    Text(16, y - 5, "Show (all on/off)")
+    RootCheck("enabled", COL_BUTTON, y)
+    RootCheck("tooltipEnabled", COL_TIP, y)
+    y = y - 28
+
+    -- One row per number
+    for _, m in ipairs(METRICS) do
+        Text(24, y - 5, m.label, nil, m.color)
+        Check("bar", m.key, COL_BUTTON, y)
+        Check("tip", m.key, COL_TIP, y)
+        y = y - 24
+    end
+    y = y - 10
+
+    -- Font size  [-] 11 [+]
+    local sizeLabel = Text(16, y - 4, "")
+    local minus = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    minus:SetSize(24, 20); minus:SetText("-")
+    minus:SetPoint("TOPLEFT", COL_BUTTON, y)
+    local plus = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    plus:SetSize(24, 20); plus:SetText("+")
+    plus:SetPoint("LEFT", minus, "RIGHT", 4, 0)
+    local function SetSize(n)
+        DB.fontSize = math.max(6, math.min(24, n))
+        sizeLabel:SetText("Font size on buttons: " .. DB.fontSize)
+        for _, btn in ipairs(buttons) do StyleLabels(btn.DPC) end
+        RequestUpdate()
+    end
+    minus:SetScript("OnClick", function() SetSize(DB.fontSize - 1) end)
+    plus:SetScript("OnClick", function() SetSize(DB.fontSize + 1) end)
+    y = y - 32
+
+    -- Calculation options
+    Text(16, y, "Calculation", "GameFontNormal")
+    y = y - 22
+    Text(24, y - 5, "Include target level resistance")
+    RootCheck("useResist", COL_BUTTON, y)
+    y = y - 24
+    Text(24, y - 5, "Tooltips already include spell power")
+    RootCheck("tooltipIncludesSP", COL_BUTTON, y)
+    y = y - 30
+
+    fr:SetHeight(-y + 10)
+    fr:SetScript("OnShow", function()
+        for _, c in ipairs(checks) do c.cb:SetChecked(Get(c.tbl, c.key)) end
+        sizeLabel:SetText("Font size on buttons: " .. DB.fontSize)
+    end)
+    return fr
+end
+
+local function ToggleSettings()
+    if InCombatLockdown() and not settingsFrame then
+        Print("settings can't be opened the first time during combat")
+        return
+    end
+    settingsFrame = settingsFrame or BuildSettings()
+    settingsFrame:SetShown(not settingsFrame:IsShown())
+end
+
+-- Called by the Addon Compartment (see the .toc)
+function DamagePerClick_OnAddonCompartmentClick()
+    ToggleSettings()
+end
+
+function DamagePerClick_OnAddonCompartmentEnter(_, button)
+    local owner = (type(button) == "table" and button.GetObjectType and button) or AddonCompartmentFrame
+    GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
+    GameTooltip:SetText("DamagePerClick")
+    GameTooltip:AddLine("Click to open settings", 1, 1, 1)
+    GameTooltip:Show()
+end
+
+function DamagePerClick_OnAddonCompartmentLeave()
+    GameTooltip:Hide()
+end
+
+---------------------------------------------------------------------------
+-- Events & slash commands
+---------------------------------------------------------------------------
+local f = CreateFrame("Frame")
+f:RegisterEvent("ADDON_LOADED")
+f:SetScript("OnEvent", function(self, event, arg1)
+    if event == "ADDON_LOADED" then
+        if arg1 ~= ADDON then return end
+        DamagePerClickDB = DamagePerClickDB or {}
+        DB = DamagePerClickDB
+        for k, v in pairs(DEFAULTS) do
+            if type(v) == "table" then
+                if type(DB[k]) ~= "table" then DB[k] = {} end
+                for k2, v2 in pairs(v) do
+                    if DB[k][k2] == nil then DB[k][k2] = v2 end
+                end
+            elseif DB[k] == nil then
+                DB[k] = v
+            end
+        end
+        self:UnregisterEvent("ADDON_LOADED")
+
+        local events = {
+            "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD",
+            "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED",
+            "UPDATE_BONUS_ACTIONBAR", "UPDATE_SHAPESHIFT_FORM",
+            "PLAYER_TARGET_CHANGED", "PLAYER_LEVEL_UP",
+            "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED",
+            "PLAYER_DAMAGE_DONE_MODS",
+        }
+        for _, ev in ipairs(events) do pcall(self.RegisterEvent, self, ev) end
+        for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS" }) do
+            pcall(self.RegisterUnitEvent, self, ev, "player")
+        end
+        return
+    end
+    if event == "PLAYER_LOGIN" then CollectButtons(); HookTooltip() end
+    RequestUpdate()
+end)
+
+SLASH_DAMAGEPERCLICK1 = "/dpc"
+SLASH_DAMAGEPERCLICK2 = "/damageperclick"
+SlashCmdList.DAMAGEPERCLICK = function(msg)
+    local cmd, arg = (msg or ""):lower():match("^(%S*)%s*(.-)$")
+    if cmd == "on" or cmd == "off" then
+        DB.enabled = (cmd == "on")
+        Print("labels " .. (DB.enabled and "shown" or "hidden"))
+    elseif cmd == "resist" then
+        DB.useResist = not DB.useResist
+        Print("level resistance " .. (DB.useResist and "ON" or "OFF"))
+    elseif cmd == "sp" then
+        DB.tooltipIncludesSP = not DB.tooltipIncludesSP
+        Print("tooltip already includes spell power: " .. (DB.tooltipIncludesSP and "YES" or "NO"))
+    elseif cmd == "size" and tonumber(arg) then
+        DB.fontSize = math.max(6, math.min(24, tonumber(arg)))
+        for _, b in ipairs(buttons) do StyleLabels(b.DPC) end
+        Print("font size " .. DB.fontSize)
+    elseif cmd == "debug" then
+        Debug(); return
+    elseif cmd == "config" or cmd == "settings" then
+        ToggleSettings(); return
+    else
+        Print("commands:")
+        print("  /dpc on | off      - show / hide numbers")
+        print("  /dpc resist        - toggle target level resistance")
+        print("  /dpc sp            - toggle 'tooltip already includes spell power'")
+        print("  /dpc size <n>      - font size (now " .. DB.fontSize .. ")")
+        print("  /dpc config        - open the settings window")
+        print("  /dpc debug         - print the math for every spell on your bars")
+        return
+    end
+    RequestUpdate()
+end
