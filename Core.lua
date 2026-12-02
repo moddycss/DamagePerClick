@@ -565,7 +565,9 @@ local function GetResistMultiplier(isMagic)
     local diff = tl - pl
     if diff <= 0 then return 1 end
     local resistance = diff * 8
-    local avg = math.min(0.75, 0.75 * resistance / (pl * 5))
+    -- 75% cap = 5 x caster level, but never below level 20 (100 resistance),
+    -- otherwise low-level characters would lose ~24% vs a mob one level higher
+    local avg = math.min(0.75, 0.75 * resistance / (math.max(pl, 20) * 5))
     return 1 - avg
 end
 
@@ -1057,16 +1059,35 @@ local function CreateOverlay(button)
     end
     StyleLabels(ov)
 
-    -- Skull (raid target icon 8), lower middle: next cast kills the target
-    ov.skull = ov:CreateTexture(nil, "OVERLAY")
-    ov.skull:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
-    ov.skull:SetSize(14, 14)
-    ov.skull:SetPoint("BOTTOM", ov, "BOTTOM", 0, 2)
-    ov.skull:Hide()
+    -- Skull (raid target icon 8), lower middle: next cast kills the target.
+    -- In combat the target's health is a "secret" the addon may not compare,
+    -- but it may still be shown on a StatusBar. So: an invisible bar runs from
+    -- <damage> to <damage + 1> and the skull is pinned to the right end of its
+    -- fill, inside a 14x14 clipping box. Health above the damage -> bar full ->
+    -- skull pushed out of the box (hidden). Health at or below -> bar empty ->
+    -- skull inside the box (visible). The addon itself never learns the health.
+    local clip = CreateFrame("Frame", nil, ov)
+    clip:SetSize(14, 14)
+    clip:SetPoint("BOTTOM", ov, "BOTTOM", 0, 2)
+    clip:SetClipsChildren(true)
+    local bar = CreateFrame("StatusBar", nil, clip)
+    bar:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, 0)
+    bar:SetSize(14, 14)
+    bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+    bar:GetStatusBarTexture():SetAlpha(0)
+    bar:SetMinMaxValues(0, 1)
+    local skull = clip:CreateTexture(nil, "OVERLAY")
+    skull:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
+    skull:SetSize(14, 14)
+    skull:SetPoint("LEFT", bar:GetStatusBarTexture(), "RIGHT", 0, 0)
+    clip:Hide()
+    ov.skull, ov.killBar = clip, bar
 
     button.DPC = ov
     return ov
 end
+
+local UpdateKillSkull
 
 -- Would the damage of one cast kill the current target?
 -- Target health can be hidden from addons in combat: then no skull is shown.
@@ -1079,6 +1100,20 @@ local function WillKill(d)
     local hp = Safe(UnitHealth("target"))
     if not hp or hp <= 0 then return false end
     return dmg >= hp
+end
+
+-- Feeds the (possibly secret) target health to the skull's hidden bar
+UpdateKillSkull = function(ov, d)
+    ov.skull:Hide()
+    if not DB.showKill or not d then return end
+    local dmg = (d.direct or 0) + (d.dot or 0)
+    if dmg <= 0 then return end
+    if not Safe(UnitExists("target")) or not Safe(UnitCanAttack("player", "target")) then return end
+    if Safe(UnitIsDead("target")) then return end
+    ov.killBar:SetMinMaxValues(dmg, dmg + 1)
+    ov.killBar:SetValue(UnitHealth("target"))      -- secret values are allowed here
+    if ov.killBar.SetToTargetValue then ov.killBar:SetToTargetValue() end
+    ov.skull:Show()
 end
 
 local function LayoutButton(ov, v)
@@ -1210,7 +1245,7 @@ local function UpdateButton(button)
         end
     end
     LayoutButton(ov, v)
-    if v and ov.skull and WillKill(d) then ov.skull:Show() end
+    if v and ov.skull then UpdateKillSkull(ov, d) end
 end
 
 -- Each button is updated on its own: if one spell fails (e.g. a value the game
@@ -1378,7 +1413,11 @@ local function BuildReport()
 
     local sp = {}
     for name, idx in pairs(SCHOOLS) do
-        table.insert(sp, name .. " " .. (GetSpellBonusDamage and tostring(Safe(GetSpellBonusDamage(idx))) or "?"))
+        local raw = GetSpellBonusDamage and GetSpellBonusDamage(idx)
+        local shown
+        if issecretvalue and issecretvalue(raw) then shown = "hidden"   -- never compare a secret
+        else shown = tostring(raw) end
+        table.insert(sp, name .. " " .. (GetSpellBonusDamage and shown or "no API"))
     end
     table.sort(sp)
     L("Spell power: %s", table.concat(sp, ", "))
@@ -1424,6 +1463,12 @@ local function BuildReport()
                 if pd and pd.combo then
                     L("  -> finishing move, %d rows read; shows nothing at %s combo points",
                         pd.comboMax, tostring(GetCurrentComboPoints()))
+                elseif not isItem and (AUTO_IDS[id] or (name and AUTO_ATTACKS[name:lower()])) then
+                    local rs, rmin, rmax = UnitRangedDamage("player")
+                    local mmin, mmax = UnitDamage("player")
+                    L("  -> auto attack without data: wand equipped %s | ranged speed %s min %s max %s | melee min %s max %s",
+                        tostring(IsWandEquipped()), tostring(Safe(rs)), tostring(Safe(rmin)), tostring(Safe(rmax)),
+                        tostring(Safe(mmin)), tostring(Safe(mmax)))
                 else
                     L("  -> nothing recognised in the text")
                 end
@@ -1438,15 +1483,21 @@ local function BuildReport()
                     L("  Finisher table: %s | current combo points %s", table.concat(rows, ", "),
                         tostring(d.comboPoints))
                 end
-                L("  Damage type: %s, decided by: %s (school %s, range %s yd)",
-                    d.physical and "physical (armor)" or "magic (resistance)",
-                    tostring(d.kindRule), tostring(p.school), tostring(d.maxRange))
-                L("  Parsed damage: direct %.1f, DoT %.1f over %ss, school %s",
-                    p.direct, p.dot, tostring(p.duration), tostring(p.school))
-                L("  Parsed heal: direct %.1f, HoT %.1f over %ss | mana +%.1f",
-                    h.direct, h.dot, tostring(h.duration), d.mana)
-                L("  Damage: SP %s (used %s) coef %.3f / %.3f, resist x%.3f -> instant %.1f, total %.1f",
-                    tostring(d.realSP), tostring(d.sp), d.directCoef, d.dotCoef, d.mult, instant, total)
+                local hasDamage = (p.direct or 0) + (p.dot or 0) > 0
+                if hasDamage then
+                    L("  Damage type: %s, decided by: %s (school %s, range %s yd)",
+                        d.physical and "physical (armor)" or "magic (resistance)",
+                        tostring(d.kindRule), tostring(p.school), tostring(d.maxRange))
+                    L("  Parsed damage: direct %.1f, DoT %.1f over %ss",
+                        p.direct, p.dot, tostring(p.duration))
+                    L("  Damage: SP %s (used %s) coef %.3f / %.3f, resist x%.3f, armor x%.3f -> instant %.1f, total %.1f",
+                        tostring(d.realSP), tostring(d.sp), d.directCoef, d.dotCoef, d.mult,
+                        d.armorMult or 1, instant, total)
+                end
+                if h.direct > 0 or h.dot > 0 or d.mana > 0 then
+                    L("  Parsed heal: direct %.1f, HoT %.1f over %ss | mana +%.1f",
+                        h.direct, h.dot, tostring(h.duration), d.mana)
+                end
                 if (d.direct or 0) + (d.dot or 0) > 0 then
                     local hp = Safe(UnitHealth("target"))
                     L("  Kill check: damage %.0f vs target health %s -> skull %s (setting %s)",
