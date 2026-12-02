@@ -75,6 +75,29 @@ local function Log(msg)
     if #logLines > 60 then table.remove(logLines, 1) end
 end
 
+-- Your own stats (weapon damage, spell power, mana regen ...) are also hidden
+-- from addons during combat in Forever. Stat() remembers the last values that
+-- were readable (before the fight) and uses those while they are hidden.
+local statCache = {}
+local usingCachedStats = false
+local function Stat(key, ...)
+    local n = select("#", ...)
+    local vals = { ... }
+    for i = 1, n do
+        if issecretvalue and issecretvalue(vals[i]) then
+            local c = statCache[key]
+            if c then
+                usingCachedStats = true
+                return unpack(c, 1, c.n)
+            end
+            return nil
+        end
+    end
+    vals.n = n
+    statCache[key] = vals
+    return ...
+end
+
 local function Round(x)
     return math.floor(x + 0.5)
 end
@@ -95,12 +118,12 @@ local function IsManaLoss(text, s)
 end
 
 local function MaxMana()
-    return Safe(UnitPowerMax("player", 0)) or 0
+    return Safe(Stat("maxMana", UnitPowerMax("player", 0))) or 0
 end
 
 local function BaseManaRegen()
     if not GetManaRegen then return 0 end
-    local base = Safe(GetManaRegen())
+    local base = Safe(Stat("manaRegen", GetManaRegen()))
     return base or 0
 end
 
@@ -164,7 +187,7 @@ local function ParseHeal(text)
     end
 
     -- Percentage of your health (Cannibalize: "7% of total health every 2 sec for 10 sec")
-    local maxHP = Safe(UnitHealthMax("player")) or 0
+    local maxHP = Safe(Stat("maxHP", UnitHealthMax("player"))) or 0
     s, e, a, b, c = text:find("(%d+)%% of [%a%s]-health[^.]-every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
     if s then
         h.dot = tonumber(a) / 100 * maxHP * tonumber(c) / tonumber(b)
@@ -237,12 +260,12 @@ end
 local function WeaponAvg(which)
     if which == "ranged" then
         if not UnitRangedDamage then return 0 end
-        local _, mn, mx = UnitRangedDamage("player")
+        local _, mn, mx = Stat("ranged", UnitRangedDamage("player"))
         mn, mx = Safe(mn), Safe(mx)
         return (mn and mx) and (mn + mx) / 2 or 0
     end
     if not UnitDamage then return 0 end
-    local mn, mx, omn, omx = UnitDamage("player")
+    local mn, mx, omn, omx = Stat("melee", UnitDamage("player"))
     if which == "off" then
         omn, omx = Safe(omn), Safe(omx)
         return (omn and omx and omx > 0) and (omn + omx) / 2 or 0
@@ -253,7 +276,7 @@ end
 
 local function AttackPower()
     if not UnitAttackPower then return 0 end
-    local base, pos, neg = UnitAttackPower("player")
+    local base, pos, neg = Stat("ap", UnitAttackPower("player"))
     return (Safe(base) or 0) + (Safe(pos) or 0) + (Safe(neg) or 0)
 end
 
@@ -537,10 +560,10 @@ end
 
 local function GetSpellPower(school)
     if not GetSpellBonusDamage then return 0 end
-    if school then return Safe(GetSpellBonusDamage(school)) or 0 end
+    if school then return Safe(Stat("sp" .. school, GetSpellBonusDamage(school))) or 0 end
     local best = 0                         -- unknown school: best caster school
     for i = 2, 7 do
-        local v = Safe(GetSpellBonusDamage(i)) or 0
+        local v = Safe(Stat("sp" .. i, GetSpellBonusDamage(i))) or 0
         if v > best then best = v end
     end
     return best
@@ -548,7 +571,7 @@ end
 
 local function GetHealingPower()
     if not GetSpellBonusHealing then return 0 end
-    return Safe(GetSpellBonusHealing()) or 0
+    return Safe(Stat("hp", GetSpellBonusHealing())) or 0
 end
 
 -- Average partial-resist reduction from the target's level-based resistance.
@@ -725,16 +748,16 @@ local function CalculateAutoAttack(kind, name, castTime)
     local avg, speed, offAvg, offSpeed = 0, 0, 0, 0
     if kind == "melee" then
         if not (UnitDamage and UnitAttackSpeed) then return nil end
-        local minD, maxD, offMin, offMax = UnitDamage("player")
+        local minD, maxD, offMin, offMax = Stat("melee", UnitDamage("player"))
         minD, maxD, offMin, offMax = Safe(minD), Safe(maxD), Safe(offMin), Safe(offMax)
-        local mainSpeed, offSpd = UnitAttackSpeed("player")
+        local mainSpeed, offSpd = Stat("speed", UnitAttackSpeed("player"))
         speed, offSpeed = Safe(mainSpeed) or 0, Safe(offSpd) or 0
         if not (minD and maxD) or speed <= 0 then return nil end
         avg = (minD + maxD) / 2
         if offMin and offMax and offSpeed > 0 and offMax > 0 then offAvg = (offMin + offMax) / 2 end
     else
         if not UnitRangedDamage then return nil end
-        local rs, minD, maxD = UnitRangedDamage("player")
+        local rs, minD, maxD = Stat("ranged", UnitRangedDamage("player"))
         speed, minD, maxD = Safe(rs) or 0, Safe(minD), Safe(maxD)
         if not (minD and maxD) or speed <= 0 or maxD <= 0 then return nil end
         avg = (minD + maxD) / 2
@@ -1395,7 +1418,10 @@ local function BuildReport()
         tostring(build), tostring(interface), date("%Y-%m-%d %H:%M"))
 
     local _, class = UnitClass("player")
-    L("Player: %s level %s", tostring(class), tostring(Safe(UnitLevel("player"))))
+    L("Player: %s level %s | in combat %s | stats hidden by the game: %s",
+        tostring(class), tostring(Safe(UnitLevel("player"))), tostring(Safe(UnitAffectingCombat("player"))),
+        tostring(issecretvalue and issecretvalue((UnitDamage("player"))) or false))
+    usingCachedStats = false
     if Safe(UnitExists("target")) then
         L("Target: %s level %s, attackable %s", tostring(Safe(UnitName("target"))),
             tostring(Safe(UnitLevel("target"))), tostring(Safe(UnitCanAttack("player", "target"))))
@@ -1421,6 +1447,7 @@ local function BuildReport()
     end
     table.sort(sp)
     L("Spell power: %s", table.concat(sp, ", "))
+    L("Values remembered from before combat: %s", next(statCache) and "yes" or "none yet")
     L("Healing power: %s | Max mana: %s | Base mana regen/s: %.2f",
         tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
 
@@ -1464,8 +1491,8 @@ local function BuildReport()
                     L("  -> finishing move, %d rows read; shows nothing at %s combo points",
                         pd.comboMax, tostring(GetCurrentComboPoints()))
                 elseif not isItem and (AUTO_IDS[id] or (name and AUTO_ATTACKS[name:lower()])) then
-                    local rs, rmin, rmax = UnitRangedDamage("player")
-                    local mmin, mmax = UnitDamage("player")
+                    local rs, rmin, rmax = Stat("ranged", UnitRangedDamage("player"))
+                    local mmin, mmax = Stat("melee", UnitDamage("player"))
                     L("  -> auto attack without data: wand equipped %s | ranged speed %s min %s max %s | melee min %s max %s",
                         tostring(IsWandEquipped()), tostring(Safe(rs)), tostring(Safe(rmin)), tostring(Safe(rmax)),
                         tostring(Safe(mmin)), tostring(Safe(mmax)))
@@ -1500,9 +1527,11 @@ local function BuildReport()
                 end
                 if (d.direct or 0) + (d.dot or 0) > 0 then
                     local hp = Safe(UnitHealth("target"))
-                    L("  Kill check: damage %.0f vs target health %s -> skull %s (setting %s)",
+                    L("  Kill check: damage %.0f vs target health %s%s (setting %s)",
                         (d.direct or 0) + (d.dot or 0), hp and tostring(hp) or "hidden",
-                        tostring(WillKill(d)), OnOff(DB.showKill))
+                        hp and (" -> skull " .. tostring(WillKill(d)))
+                            or " -> decided by the hidden health bar, check the button",
+                        OnOff(DB.showKill))
                 end
                 if d.healTotal > 0 then
                     L("  Healing: HP %s coef %.3f / %.3f -> instant %.1f, total %.1f",
@@ -1914,7 +1943,7 @@ OnEvent = function(self, event, arg1, arg2)
             "UPDATE_BONUS_ACTIONBAR", "UPDATE_SHAPESHIFT_FORM",
             "PLAYER_TARGET_CHANGED", "PLAYER_LEVEL_UP",
             "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED",
-            "PLAYER_DAMAGE_DONE_MODS", "UNIT_INVENTORY_CHANGED",
+            "PLAYER_DAMAGE_DONE_MODS", "UNIT_INVENTORY_CHANGED", "PLAYER_REGEN_ENABLED",
             "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED",
             "EDIT_MODE_LAYOUTS_UPDATED",
         }
