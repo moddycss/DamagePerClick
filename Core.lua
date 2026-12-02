@@ -588,21 +588,59 @@ end
 ---------------------------------------------------------------------------
 local ARMOR_PER_LEVEL = 59
 
+-- Armor removed by debuffs on the target (Sunder Armor, Expose Armor, and any
+-- other debuff whose tooltip says "Armor decreased by X").
+-- Sunder Armor: per-stack value from the spell text ("reducing it by 90 per
+-- Sunder Armor") x stacks. Others: the number in the debuff's own tooltip.
+local function GetTargetArmorDebuffs()
+    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return 0 end
+    local total = 0
+    for i = 1, 40 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "target", i, "HARMFUL")
+        if not ok or not aura then break end
+        local name = Safe(aura.name)
+        local id = Safe(aura.spellId)
+        local stacks = Safe(aura.applications) or 1
+        if stacks < 1 then stacks = 1 end
+        local amount
+        if name and name:lower() == "sunder armor" and id and C_Spell and C_Spell.GetSpellDescription then
+            local desc = Safe(C_Spell.GetSpellDescription(id))
+            local per = desc and tonumber(desc:lower():gsub("(%d),(%d)", "%1%2"):match("reducing it by (%d+) per"))
+            if per then amount = per * stacks end
+        end
+        if not amount and C_TooltipInfo and C_TooltipInfo.GetUnitDebuff then
+            local ok2, data = pcall(C_TooltipInfo.GetUnitDebuff, "target", i)
+            if ok2 and data and data.lines then
+                for _, line in ipairs(data.lines) do
+                    local t = Safe(line.leftText)
+                    t = t and t:lower():gsub("(%d),(%d)", "%1%2")
+                    local n = t and (t:match("armor decreased by (%d+)") or t:match("armor reduced by (%d+)"))
+                    if n then amount = tonumber(n); break end
+                end
+            end
+        end
+        if amount then total = total + amount end
+    end
+    return total
+end
+
 local function GetArmorMultiplier()
-    if not DB.useArmor then return 1, 0 end
+    if not DB.useArmor then return 1, 0, 0 end
     local pl = Safe(UnitLevel("player"))
-    if not pl or pl < 1 then return 1, 0 end
+    if not pl or pl < 1 then return 1, 0, 0 end
     local tl = pl                                   -- no target: assume a mob of your level
+    local debuffs = 0
     if Safe(UnitExists("target")) and Safe(UnitCanAttack("player", "target")) then
         tl = Safe(UnitLevel("target")) or pl
         if tl == -1 then tl = pl + 3 end            -- ?? / boss
+        debuffs = GetTargetArmorDebuffs()
     end
-    local armor = ARMOR_PER_LEVEL * tl
+    local armor = math.max(0, ARMOR_PER_LEVEL * tl - debuffs)
     -- Classic formula (confirmed for Forever: 75% cap = 3 x (400 + 85 x level),
     -- i.e. 17,265 armor vs a level 63 attacker). No extra level-60+ term.
     local k = 400 + 85 * pl
     local reduction = math.min(0.75, armor / (armor + k))
-    return 1 - reduction, armor
+    return 1 - reduction, armor, debuffs
 end
 
 local function PaidWithRageOrEnergy(spellID)
@@ -700,19 +738,19 @@ local function CalculateAutoAttack(kind, name, castTime)
     end
 
     -- Wands deal magic damage (level resistance), everything else is physical (armor)
-    local mult, armorMult, armor = 1, 1, 0
+    local mult, armorMult, armor, armorDebuffs = 1, 1, 0, 0
     local isWand = kind == "ranged" and IsWandEquipped()
     if isWand then
         mult = GetResistMultiplier(true)
     else
-        armorMult, armor = GetArmorMultiplier()
+        armorMult, armor, armorDebuffs = GetArmorMultiplier()
     end
     avg, offAvg = avg * mult * armorMult, offAvg * mult * armorMult
 
     local dps = avg / speed + (offAvg > 0 and offAvg / offSpeed or 0)
     local none = { direct = 0, dot = 0, duration = 0 }
     return avg, avg, {
-        armorMult = armorMult, armor = armor, physical = not isWand,
+        armorMult = armorMult, armor = armor, armorDebuffs = armorDebuffs, physical = not isWand,
         name = name, castTime = castTime, mult = mult, sp = 0, realSP = 0, spBonus = 0,
         directCoef = 0, dotCoef = 0, direct = avg, dot = 0, mana = 0,
         healInstant = 0, healTotal = 0, realHP = 0, hpBonus = 0,
@@ -769,8 +807,9 @@ local function CalculateSpell(spellID, isItem)
     local mult = GetResistMultiplier(not physical)
     -- Physical abilities: armor reduces the direct part (bleeds/DoTs ignore armor)
     local armorMult, armor = 1, 0
+    local armorDebuffs = 0
     if parsed.direct > 0 and physical then
-        armorMult, armor = GetArmorMultiplier()
+        armorMult, armor, armorDebuffs = GetArmorMultiplier()
     end
     local direct = parsed.direct > 0 and (parsed.direct + sp * dc) * mult * armorMult or 0
     local dot    = parsed.dot    > 0 and (parsed.dot    + sp * oc) * mult or 0
@@ -800,7 +839,7 @@ local function CalculateSpell(spellID, isItem)
         realSP = realSP, spBonus = spBonus,
         healInstant = healDirect, healTotal = healDirect + healDot,
         realHP = realHP, hpBonus = hpBonus, healDirectCoef = hdc, healDotCoef = hoc,
-        comboPoints = comboPoints, armorMult = armorMult, armor = armor,
+        comboPoints = comboPoints, armorMult = armorMult, armor = armor, armorDebuffs = armorDebuffs,
         physical = physical, maxRange = maxRange, kindRule = kind and kind.rule,
         absorb = parsed.heal.absorb,
     }
@@ -1208,8 +1247,10 @@ local function AddTooltipForSpell(tt, spellID, isItem, noShow)
             GREY[1], GREY[2], GREY[3])
     end
     if d.armorMult and d.armorMult < 1 and Round(d.direct + d.dot) > 0 then
-        tt:AddLine(string.format("Incl. %.0f%% armor reduction (est. %d armor)",
-            (1 - d.armorMult) * 100, d.armor or 0), GREY[1], GREY[2], GREY[3])
+        local extra = (d.armorDebuffs or 0) > 0
+            and string.format(", %d removed by Sunder/Expose Armor", d.armorDebuffs) or ""
+        tt:AddLine(string.format("Incl. %.0f%% armor reduction (est. %d armor%s)",
+            (1 - d.armorMult) * 100, d.armor or 0, extra), GREY[1], GREY[2], GREY[3])
     end
     if not noShow then tt:Show() end
 end
@@ -1294,7 +1335,7 @@ local function BuildReport()
         tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
 
     local am, ar = GetArmorMultiplier()
-    L("Armor estimate vs target: %d armor -> x%.3f", ar, am)
+    L("Armor estimate vs target: %d armor after %d from debuffs -> x%.3f", ar, select(3, GetArmorMultiplier()), am)
     L("Settings: numbers %s, tooltip %s, lower vs higher level %s, armor %s, tooltips incl. SP %s, font %d",
         OnOff(DB.enabled), OnOff(DB.tooltipEnabled), OnOff(DB.useResist), OnOff(DB.useArmor),
         OnOff(DB.tooltipIncludesSP), DB.fontSize)
@@ -1766,7 +1807,11 @@ f:SetScript("OnEvent", function(self, event, arg1, arg2)
         for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS", "UNIT_POWER_FREQUENT",
                               "UNIT_ATTACK_SPEED", "UNIT_DAMAGE", "UNIT_RANGEDDAMAGE",
                               "UNIT_ATTACK_POWER", "UNIT_RANGED_ATTACK_POWER", "UNIT_MAXHEALTH" }) do
-            pcall(self.RegisterUnitEvent, self, ev, "player")
+            if ev == "UNIT_AURA" then
+                pcall(self.RegisterUnitEvent, self, ev, "player", "target")   -- target: armor debuffs
+            else
+                pcall(self.RegisterUnitEvent, self, ev, "player")
+            end
         end
         return
     end
