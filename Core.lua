@@ -769,7 +769,7 @@ end
 ---------------------------------------------------------------------------
 -- Mouseover tooltip
 ---------------------------------------------------------------------------
-local function AddTooltipForSpell(tt, spellID, isItem)
+local function AddTooltipForSpell(tt, spellID, isItem, noShow)
     if not DB or not DB.tooltipEnabled or not spellID then return end
     local v, d = BuildMetrics(spellID, isItem)
     if not v then return end
@@ -793,7 +793,7 @@ local function AddTooltipForSpell(tt, spellID, isItem)
         tt:AddLine(string.format("Incl. %.0f%% avg. resist vs. target level", (1 - d.mult) * 100),
             GREY[1], GREY[2], GREY[3])
     end
-    tt:Show()
+    if not noShow then tt:Show() end
 end
 
 local function AddTooltipLines(tt, slot)
@@ -801,14 +801,32 @@ local function AddTooltipLines(tt, slot)
     AddTooltipForSpell(tt, spellID, isItem)
 end
 
--- Cooldown Manager icons: add our lines after Blizzard has built its tooltip
-OnCDMIconEnter = function(icon)
-    if not GameTooltip:IsOwned(icon) then return end
-    local ok, err = pcall(AddTooltipForSpell, GameTooltip, icon.DPC_GetSpell(icon), false)
+-- Cooldown Manager icons.
+-- The Cooldown Manager rebuilds its tooltip continuously, which wiped lines
+-- added once on mouseover. With TooltipDataProcessor our lines are added
+-- every time the tooltip is (re)built.
+local usePostCall = false
+
+local function AddCDMLines(tt, noShow)
+    local owner = tt.GetOwner and tt:GetOwner()
+    if not (owner and owner.DPC_GetSpell) then return end
+    local ok, err = pcall(AddTooltipForSpell, tt, owner.DPC_GetSpell(owner), false, noShow)
     if not ok then Log("CDM tooltip error: " .. tostring(err)) end
 end
 
+OnCDMIconEnter = function(icon)
+    if usePostCall then return end          -- handled by the post-call below
+    if GameTooltip:IsOwned(icon) then AddCDMLines(GameTooltip) end
+end
+
 local function HookTooltip()
+    if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall
+       and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Spell then
+        TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Spell, function(tt)
+            if tt == GameTooltip then AddCDMLines(tt, true) end
+        end)
+        usePostCall = true
+    end
     if GameTooltip and GameTooltip.SetAction then
         hooksecurefunc(GameTooltip, "SetAction", function(tt, slot)
             local ok, err = pcall(AddTooltipLines, tt, slot)
@@ -1297,7 +1315,8 @@ f:SetScript("OnEvent", function(self, event, arg1)
     if event == "PLAYER_LOGIN" then
         CollectButtons(); HookTooltip()
         Log("Login: " .. #buttons .. " action buttons found, tooltip hook "
-            .. ((GameTooltip and GameTooltip.SetAction) and "OK" or "MISSING"))
+            .. ((GameTooltip and GameTooltip.SetAction) and "OK" or "MISSING")
+            .. ", CDM tooltip via " .. (usePostCall and "TooltipDataProcessor" or "OnEnter"))
     end
     RequestUpdate()
 end)
