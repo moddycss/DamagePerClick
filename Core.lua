@@ -143,8 +143,27 @@ end
 -- Healing. Returns { direct, dot, duration } and the text with heal parts blanked
 local function ParseHeal(text)
     local h = { direct = 0, dot = 0, duration = 0 }
-    if not (text:find("heal") or text:find("restore")) then return h, text end
-    local s, e, a, b
+    if not (text:find("heal") or text:find("restore") or text:find("regenerat")) then return h, text end
+    local s, e, a, b, c
+
+    -- Percentage of your health (Cannibalize: "7% of total health every 2 sec for 10 sec")
+    local maxHP = Safe(UnitHealthMax("player")) or 0
+    s, e, a, b, c = text:find("(%d+)%% of [%a%s]-health every (%d+%.?%d*) sec.-for (%d+%.?%d*) sec")
+    if s then
+        h.dot = tonumber(a) / 100 * maxHP * tonumber(c) / tonumber(b)
+        h.duration, h.noScale = tonumber(c), true
+        return h, Blank(text, s, e)
+    end
+    s, e, a, b = text:find("(%d+)%% of [%a%s]-health over (%d+%.?%d*) sec")
+    if s then
+        h.dot, h.duration, h.noScale = tonumber(a) / 100 * maxHP, tonumber(b), true
+        return h, Blank(text, s, e)
+    end
+    s, e, a = text:find("(%d+)%% of [%a%s]-health")
+    if s and (text:find("heal") or text:find("restore")) then
+        h.direct, h.noScale = tonumber(a) / 100 * maxHP, true
+        return h, Blank(text, s, e)
+    end
 
     -- Heal over time
     s, e, a, b = text:find("heals? the target of (%d+) damage over (%d+%.?%d*) sec")  -- Renew
@@ -417,9 +436,51 @@ local function GetCurrentComboPoints()
     return cp
 end
 
+---------------------------------------------------------------------------
+-- Auto attacks: melee "Attack", hunter "Auto Shot", wand/bow/gun "Shoot", "Throw"
+---------------------------------------------------------------------------
+local AUTO_ATTACKS = {
+    ["attack"] = "melee", ["auto attack"] = "melee",
+    ["auto shot"] = "ranged", ["shoot"] = "ranged", ["throw"] = "ranged",
+    ["shoot bow"] = "ranged", ["shoot gun"] = "ranged", ["shoot crossbow"] = "ranged",
+}
+local AUTO_IDS = { [6603] = "melee", [75] = "ranged", [5019] = "ranged", [3018] = "ranged", [2764] = "ranged" }
+
+local function CalculateAutoAttack(kind, name, castTime)
+    local avg, speed, offAvg, offSpeed = 0, 0, 0, 0
+    if kind == "melee" then
+        if not (UnitDamage and UnitAttackSpeed) then return nil end
+        local minD, maxD, offMin, offMax = UnitDamage("player")
+        minD, maxD, offMin, offMax = Safe(minD), Safe(maxD), Safe(offMin), Safe(offMax)
+        local mainSpeed, offSpd = UnitAttackSpeed("player")
+        speed, offSpeed = Safe(mainSpeed) or 0, Safe(offSpd) or 0
+        if not (minD and maxD) or speed <= 0 then return nil end
+        avg = (minD + maxD) / 2
+        if offMin and offMax and offSpeed > 0 and offMax > 0 then offAvg = (offMin + offMax) / 2 end
+    else
+        if not UnitRangedDamage then return nil end
+        local rs, minD, maxD = UnitRangedDamage("player")
+        speed, minD, maxD = Safe(rs) or 0, Safe(minD), Safe(maxD)
+        if not (minD and maxD) or speed <= 0 or maxD <= 0 then return nil end
+        avg = (minD + maxD) / 2
+    end
+
+    local dps = avg / speed + (offAvg > 0 and offAvg / offSpeed or 0)
+    local none = { direct = 0, dot = 0, duration = 0 }
+    return avg, avg, {
+        name = name, castTime = castTime, mult = 1, sp = 0, realSP = 0, spBonus = 0,
+        directCoef = 0, dotCoef = 0, direct = avg, dot = 0, mana = 0,
+        healInstant = 0, healTotal = 0, realHP = 0, hpBonus = 0,
+        parsed = { direct = avg, dot = 0, duration = 0, mana = 0, heal = none },
+        auto = { kind = kind, speed = speed, offAvg = offAvg, offSpeed = offSpeed, dps = dps },
+    }
+end
+
 -- Returns instant, total, breakdown   (or nil)
 local function CalculateSpell(spellID, isItem)
     local name, castTime, desc = GetSpellData(spellID)
+    local autoKind = not isItem and (AUTO_IDS[spellID] or (name and AUTO_ATTACKS[name:lower()]))
+    if autoKind then return CalculateAutoAttack(autoKind, name, castTime) end
     local parsed = ParseDescription(desc)
     if not parsed then return nil end
 
@@ -450,9 +511,9 @@ local function CalculateSpell(spellID, isItem)
     local h = parsed.heal
     local realHP, hdc, hoc, healDirect, healDot = 0, 0, 0, 0, 0
     if h.direct > 0 or h.dot > 0 then
-        realHP = isItem and 0 or GetHealingPower()
+        realHP = (isItem or h.noScale) and 0 or GetHealingPower()
         local hp = DB.tooltipIncludesSP and 0 or realHP
-        if not isItem then hdc, hoc = GetCoefficients(spellID, name, castTime, h) end
+        if not isItem and not h.noScale then hdc, hoc = GetCoefficients(spellID, name, castTime, h) end
         healDirect = h.direct > 0 and h.direct + hp * hdc or 0
         healDot    = h.dot    > 0 and h.dot    + hp * hoc or 0
     end
@@ -593,12 +654,24 @@ local function BuildMetrics(spellID, isItem)
         if hybrid then
             v.dmgInstant = { bar = i, tip = { { "Instant damage", i } } }
         end
-        v.dmgTotal = { bar = t, tip = { { d.comboPoints and ("Total damage (" .. d.comboPoints .. " combo points)") or "Total damage",
+        v.dmgTotal = { bar = t, tip = { { d.auto and "Damage per hit" or d.comboPoints and ("Total damage (" .. d.comboPoints .. " combo points)") or "Total damage",
             hybrid and string.format("%d  (%d + %d DoT)", t, i, t - i) or t } } }
 
-        local sec, how = GetUseTime(spellID, d, d.parsed.duration)
-        v.dps = { bar = Short(total / sec),
-                  tip = { { "DPS", string.format("%.1f  (%.1f s %s)", total / sec, sec, how) } } }
+        if d.auto then
+            local a = d.auto
+            local tip = { { "DPS", string.format("%.1f", a.dps) },
+                          { "Main hand", string.format("%d per hit, %.2f s speed", t, a.speed) } }
+            if a.kind == "ranged" then tip[2][1] = "Ranged" end
+            if a.offAvg > 0 then
+                table.insert(tip, { "Off hand", string.format("%d per hit, %.2f s speed",
+                    Round(a.offAvg), a.offSpeed) })
+            end
+            v.dps = { bar = Short(a.dps), tip = tip }
+        else
+            local sec, how = GetUseTime(spellID, d, d.parsed.duration)
+            v.dps = { bar = Short(total / sec),
+                      tip = { { "DPS", string.format("%.1f  (%.1f s %s)", total / sec, sec, how) } } }
+        end
 
         if #Costs() > 0 then
             local tip = {}
@@ -1383,13 +1456,15 @@ f:SetScript("OnEvent", function(self, event, arg1, arg2)
             "UPDATE_BONUS_ACTIONBAR", "UPDATE_SHAPESHIFT_FORM",
             "PLAYER_TARGET_CHANGED", "PLAYER_LEVEL_UP",
             "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED",
-            "PLAYER_DAMAGE_DONE_MODS",
+            "PLAYER_DAMAGE_DONE_MODS", "UNIT_INVENTORY_CHANGED",
             "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED",
             "EDIT_MODE_LAYOUTS_UPDATED",
         }
         for _, ev in ipairs(events) do pcall(self.RegisterEvent, self, ev) end
         pcall(self.RegisterEvent, self, "PLAYER_TARGET_CHANGED")
-        for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS", "UNIT_POWER_FREQUENT" }) do
+        for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS", "UNIT_POWER_FREQUENT",
+                              "UNIT_ATTACK_SPEED", "UNIT_DAMAGE", "UNIT_RANGEDDAMAGE",
+                              "UNIT_ATTACK_POWER", "UNIT_RANGED_ATTACK_POWER", "UNIT_MAXHEALTH" }) do
             pcall(self.RegisterUnitEvent, self, ev, "player")
         end
         return
