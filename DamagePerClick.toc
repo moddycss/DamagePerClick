@@ -2,7 +2,7 @@
 ## Title: DamagePerClick
 ## Notes: Shows expected spell damage (instant / total incl. DoT) , healing and mana gained on your action bars, plus damage per Mana/Rage/Energy in the tooltip.
 ## Author: moddycss
-## Version: 1.0.14.0
+## Version: 1.0.15.0
 ## SavedVariables: DamagePerClickDB
 ## IconTexture: Interface\Icons\Spell_Fire_FlameBolt
 ## AddonCompartmentFunc: DamagePerClick_OnAddonCompartmentClick

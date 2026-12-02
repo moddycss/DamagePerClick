@@ -221,6 +221,88 @@ local function ParseHeal(text)
     return h, text
 end
 
+---------------------------------------------------------------------------
+-- Weapon-based abilities (Sinister Strike, Heroic Strike, Backstab, Multi-Shot,
+-- Mortal Strike, Execute, Bloodthirst ...). Uses the average hit from the
+-- character sheet, which already includes attack power.
+---------------------------------------------------------------------------
+local function WeaponAvg(which)
+    if which == "ranged" then
+        if not UnitRangedDamage then return 0 end
+        local _, mn, mx = UnitRangedDamage("player")
+        mn, mx = Safe(mn), Safe(mx)
+        return (mn and mx) and (mn + mx) / 2 or 0
+    end
+    if not UnitDamage then return 0 end
+    local mn, mx, omn, omx = UnitDamage("player")
+    if which == "off" then
+        omn, omx = Safe(omn), Safe(omx)
+        return (omn and omx and omx > 0) and (omn + omx) / 2 or 0
+    end
+    mn, mx = Safe(mn), Safe(mx)
+    return (mn and mx) and (mn + mx) / 2 or 0
+end
+
+local function AttackPower()
+    if not UnitAttackPower then return 0 end
+    local base, pos, neg = UnitAttackPower("player")
+    return (Safe(base) or 0) + (Safe(pos) or 0) + (Safe(neg) or 0)
+end
+
+local function HasSchoolDamage(text)
+    for school in pairs(SCHOOLS) do
+        if text:find(school .. " damage") then return true end
+    end
+    return false
+end
+
+-- Returns damage (number) and extra info, or nil if not weapon-based
+local function ParseWeapon(text)
+    if HasSchoolDamage(text) then return nil end
+    local ranged = text:find("ranged") ~= nil
+    local function W() return WeaponAvg(ranged and "ranged" or "main") end
+    local a, b
+
+    -- Execute: "causing 125 damage and converting each extra point of rage into 3 additional damage"
+    a = text:match("each extra point of rage into (%d+) additional damage")
+    if a then
+        b = text:match("causing (%d+) damage")
+        if b then return tonumber(b), { perRage = tonumber(a) } end
+    end
+    -- Bloodthirst: "45% of your attack power"
+    a = text:match("(%d+)%% of your attack power")
+    if a then return tonumber(a) / 100 * AttackPower() end
+    -- Backstab / Ambush / Shred: "150% weapon damage plus 11", "225% damage plus 54"
+    a, b = text:match("(%d+)%% weapon damage plus (%d+)")
+    if not a then a, b = text:match("(%d+)%% damage plus (%d+)") end
+    if a then return tonumber(a) / 100 * W() + tonumber(b) end
+    -- Mortal Strike / Cleave / Overpower / Slam: "weapon damage plus 85"
+    a = text:match("weapon damage plus (%d+)")
+    if a then return W() + tonumber(a) end
+    -- Sinister Strike: "3 damage in addition to your normal weapon damage"
+    a = text:match("(%d+) damage in addition to your normal weapon damage")
+    if a then return W() + tonumber(a) end
+    -- Heroic Strike / Raptor Strike / Maul: "increases melee damage by 11"
+    a = text:match("increases melee damage by (%d+)")
+    if a then return WeaponAvg("main") + tonumber(a) end
+    -- Aimed Shot: "increases ranged damage by 70"
+    a = text:match("increases ranged damage by (%d+)")
+    if a then return WeaponAvg("ranged") + tonumber(a) end
+    -- Multi-Shot: "fires several missiles ... for an additional 75 damage"
+    a = text:match("for an additional (%d+) damage")
+    if a and text:find("fire") then return WeaponAvg("ranged") + tonumber(a) end
+    -- Claw: "causing 27 additional damage"
+    a = text:match("causing (%d+) additional damage")
+    if a then return WeaponAvg("main") + tonumber(a) end
+    -- Whirlwind: "weapon damage from both melee weapons"
+    if text:find("weapon damage from both") then return WeaponAvg("main") + WeaponAvg("off") end
+    -- "150% weapon damage" / plain "weapon damage"
+    a = text:match("(%d+)%% weapon damage")
+    if a then return tonumber(a) / 100 * W() end
+    if text:find("causing weapon damage") or text:find("normal weapon damage") then return W() end
+    return nil
+end
+
 -- Returns { direct = avg instant dmg, dot = total periodic dmg,
 --           duration = sec, school = index or nil }  or nil
 local function ParseDescription(desc)
@@ -270,6 +352,13 @@ local function ParseDescription(desc)
     if comboMax > 0 then
         r.combo, r.comboMax = combo, comboMax
         return r            -- damage comes from the table, nothing else to parse
+    end
+
+    local weaponDmg, extra = ParseWeapon(text)
+    if weaponDmg and weaponDmg > 0 then
+        r.direct, r.weapon = weaponDmg, true
+        r.perRage = extra and extra.perRage
+        return r
     end
 
     local s, e, a, b, c, d
@@ -525,6 +614,8 @@ local function ClassifyDamage(spellID, name, parsed, desc, maxRange)
         c.physical, c.rule = false, "school in tooltip"
     elseif parsed.combo then
         c.physical, c.rule = true, "finishing move"
+    elseif parsed.weapon then
+        c.physical, c.rule = true, "weapon-based"
     elseif desc and desc:lower():find("weapon") then
         c.physical, c.rule = true, "mentions weapon"
     elseif ex then
@@ -618,6 +709,22 @@ local function CalculateSpell(spellID, isItem)
     local physical = kind and kind.physical or false
     if kind and kind.school and not parsed.school then parsed.school = kind.school end
     local noScale = isItem or physical                -- physical damage: no spell power
+
+    -- Execute: extra rage above the cost adds damage
+    if parsed.perRage then
+        local rage = Safe(UnitPower("player", 1)) or 0
+        local cost = 0
+        if C_Spell and C_Spell.GetSpellPowerCost then
+            local ok, list = pcall(C_Spell.GetSpellPowerCost, spellID)
+            if ok and type(list) == "table" then
+                for _, c in ipairs(list) do
+                    if Safe(c.type) == 1 then cost = Safe(c.cost) or 0 end
+                end
+            end
+        end
+        if cost > 100 then cost = cost / 10 end      -- rage reported x10
+        parsed.direct = parsed.direct + parsed.perRage * math.max(0, rage - cost)
+    end
 
     -- Damage ----------------------------------------------------------
     local realSP = noScale and 0 or GetSpellPower(parsed.school)
@@ -790,7 +897,9 @@ local function BuildMetrics(spellID, isItem)
         if hybrid then
             v.dmgInstant = { bar = i, tip = { { "Instant damage", i } } }
         end
-        v.dmgTotal = { bar = t, tip = { { d.auto and "Damage per hit" or d.comboPoints and ("Total damage (" .. d.comboPoints .. " combo points)") or "Total damage",
+        v.dmgTotal = { bar = t, tip = { { d.auto and "Damage per hit"
+            or d.parsed.perRage and "Total damage (incl. current rage)"
+            or d.parsed.weapon and "Total damage (incl. weapon)" or d.comboPoints and ("Total damage (" .. d.comboPoints .. " combo points)") or "Total damage",
             hybrid and string.format("%d  (%d + %d DoT)", t, i, t - i) or t } } }
 
         if d.auto then
@@ -1587,7 +1696,7 @@ local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
 f:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
-        if arg2 ~= "COMBO_POINTS" then return end     -- ignore energy/mana ticks
+        if arg2 ~= "COMBO_POINTS" and arg2 ~= "RAGE" then return end  -- ignore energy/mana ticks
     end
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
