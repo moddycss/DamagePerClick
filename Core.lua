@@ -922,11 +922,42 @@ local function BuildSettings()
 
     Text(16, y, "Calculation", "GameFontNormal")
     y = y - 22
-    Text(24, y - 5, "Include target level resistance")
+    -- "?" icon with an explanation on mouseover
+    local function Help(x, yy, title, lines)
+        local h = CreateFrame("Button", nil, fr)
+        h:SetSize(16, 16)
+        h:SetPoint("TOPLEFT", x, yy - 4)
+        local t = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        t:SetPoint("CENTER")
+        t:SetText("(?)")
+        h:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(title)
+            for _, line in ipairs(lines) do GameTooltip:AddLine(line, 1, 1, 1, true) end
+            GameTooltip:Show()
+        end)
+        h:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    Text(24, y - 5, "Lower damage vs. higher-level enemies")
     RootCheck("useResist", COL_BUTTON, y)
+    Help(COL_TIP + 4, y, "Lower damage vs. higher-level enemies", {
+        "Enemies that are higher level than you resist part of your spell damage.",
+        "When ticked, damage numbers are lowered by the average amount a target of that level resists "
+            .. "(about 8 resistance per level above you). Same level or lower: no change.",
+        "Only affects damage, not healing or mana. With no target, nothing is lowered.",
+    })
     y = y - 24
-    Text(24, y - 5, "Tooltips already include spell power")
+    Text(24, y - 5, "Game tooltips already include spell power")
     RootCheck("tooltipIncludesSP", COL_BUTTON, y)
+    Help(COL_TIP + 4, y, "Game tooltips already include spell power", {
+        "DamagePerClick reads the base damage from the spell's normal tooltip and adds your "
+            .. "spell power / healing power on top.",
+        "If the game's own tooltip numbers already go up when you equip spell power gear, tick this "
+            .. "so your spell power is not counted twice.",
+        "How to check: note a spell's tooltip number, put on gear with spell damage, and see if the "
+            .. "tooltip number changed. Changed = tick this. Unchanged = leave it off.",
+    })
     y = y - 30
 
     fr:SetHeight(-y + 10)
