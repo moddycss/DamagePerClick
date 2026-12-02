@@ -1189,10 +1189,26 @@ local function UpdateButton(button)
     LayoutButton(ov, v)
 end
 
+-- Each button is updated on its own: if one spell fails (e.g. a value the game
+-- hides in combat), that button is just left blank and the rest still update.
+local loggedErrors = {}
+local function SafeUpdateButton(button)
+    local ok, err = pcall(UpdateButton, button)
+    if not ok then
+        if button.DPC then pcall(LayoutButton, button.DPC, nil) end
+        local key = tostring(err)
+        if not loggedErrors[key] then           -- log each distinct error once
+            loggedErrors[key] = true
+            Log("Button error: " .. key)
+        end
+    end
+end
+
 local function UpdateAll()
-    for _, button in ipairs(buttons) do UpdateButton(button) end
-    CollectCDM()
-    for _, icon in ipairs(cdmIcons) do UpdateButton(icon) end
+    for _, button in ipairs(buttons) do SafeUpdateButton(button) end
+    local ok, err = pcall(CollectCDM)
+    if not ok then Log("Cooldown Manager scan error: " .. tostring(err)) end
+    for _, icon in ipairs(cdmIcons) do SafeUpdateButton(icon) end
 end
 
 local pending = false
@@ -1768,7 +1784,12 @@ end
 ---------------------------------------------------------------------------
 local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
+local OnEvent
 f:SetScript("OnEvent", function(self, event, arg1, arg2)
+    local ok, err = pcall(OnEvent, self, event, arg1, arg2)
+    if not ok then Log("Event " .. tostring(event) .. " error: " .. tostring(err)) end
+end)
+OnEvent = function(self, event, arg1, arg2)
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
         if arg2 ~= "COMBO_POINTS" and arg2 ~= "RAGE" then return end  -- ignore energy/mana ticks
     end
@@ -1825,7 +1846,7 @@ f:SetScript("OnEvent", function(self, event, arg1, arg2)
             .. ", CDM tooltip via " .. (usePostCall and "TooltipDataProcessor" or "OnEnter"))
     end
     RequestUpdate()
-end)
+end
 
 SLASH_DAMAGEPERCLICK1 = "/dpc"
 SLASH_DAMAGEPERCLICK2 = "/damageperclick"
