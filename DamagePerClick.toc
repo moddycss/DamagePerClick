@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: DamagePerClick
-## Notes: Shows expected spell damage (instant / total incl. DoT) , healing and mana gained on your action bars, plus damage per Mana/Rage/Energy in the tooltip.
+## Notes: Shows expected spell damage (instant / total incl. DoT), healing and mana gained on your action bars, plus damage per Mana/Rage/Energy in the tooltip.
 ## Author: moddycss
 ## Version: 1.0.17.2
 ## SavedVariables: DamagePerClickDB
