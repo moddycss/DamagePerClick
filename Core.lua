@@ -598,8 +598,9 @@ local function GetArmorMultiplier()
         if tl == -1 then tl = pl + 3 end            -- ?? / boss
     end
     local armor = ARMOR_PER_LEVEL * tl
+    -- Classic formula (confirmed for Forever: 75% cap = 3 x (400 + 85 x level),
+    -- i.e. 17,265 armor vs a level 63 attacker). No extra level-60+ term.
     local k = 400 + 85 * pl
-    if pl >= 60 then k = 400 + 85 * (pl + 4.5 * (pl - 59)) end
     local reduction = math.min(0.75, armor / (armor + k))
     return 1 - reduction, armor
 end
