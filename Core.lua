@@ -1364,8 +1364,14 @@ local function BuildReport()
     if Safe(UnitExists("target")) then
         L("Target: %s level %s, attackable %s", tostring(Safe(UnitName("target"))),
             tostring(Safe(UnitLevel("target"))), tostring(Safe(UnitCanAttack("player", "target"))))
-        local hp = Safe(UnitHealth("target"))
-        L("Target health: %s (for the kill skull)", hp and tostring(hp) or "hidden by the game")
+        local rawHP, rawMax = UnitHealth("target"), UnitHealthMax("target")
+        local hp, maxHP = Safe(rawHP), Safe(rawMax)
+        L("Target health: %s / %s (secret: %s) | in combat: you %s, target %s | dead %s | tapped by others %s",
+            hp and tostring(hp) or "hidden", maxHP and tostring(maxHP) or "hidden",
+            tostring(issecretvalue and issecretvalue(rawHP) or false),
+            tostring(Safe(UnitAffectingCombat("player"))), tostring(Safe(UnitAffectingCombat("target"))),
+            tostring(Safe(UnitIsDead("target"))),
+            tostring(UnitIsTapDenied and Safe(UnitIsTapDenied("target"))))
     else
         L("Target: none")
     end
@@ -1441,6 +1447,12 @@ local function BuildReport()
                     h.direct, h.dot, tostring(h.duration), d.mana)
                 L("  Damage: SP %s (used %s) coef %.3f / %.3f, resist x%.3f -> instant %.1f, total %.1f",
                     tostring(d.realSP), tostring(d.sp), d.directCoef, d.dotCoef, d.mult, instant, total)
+                if (d.direct or 0) + (d.dot or 0) > 0 then
+                    local hp = Safe(UnitHealth("target"))
+                    L("  Kill check: damage %.0f vs target health %s -> skull %s (setting %s)",
+                        (d.direct or 0) + (d.dot or 0), hp and tostring(hp) or "hidden",
+                        tostring(WillKill(d)), OnOff(DB.showKill))
+                end
                 if d.healTotal > 0 then
                     L("  Healing: HP %s coef %.3f / %.3f -> instant %.1f, total %.1f",
                         tostring(d.realHP), d.healDirectCoef or 0, d.healDotCoef or 0,
