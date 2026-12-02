@@ -649,6 +649,7 @@ local CDM_VIEWERS = { "EssentialCooldownViewer", "UtilityCooldownViewer", "BuffI
 local cdmIcons = {}
 local hookedViewers = {}
 local RequestUpdate   -- defined below
+local OnCDMIconEnter  -- defined below
 
 local function GetCDMSpellID(item)
     local id
@@ -701,6 +702,7 @@ local function CollectCDM()
                     CreateOverlay(item)
                     item.DPC_GetSpell = GetCDMSpellID
                     table.insert(cdmIcons, item)
+                    item:HookScript("OnEnter", function(self) OnCDMIconEnter(self) end)
                     if type(item.OnCooldownIDSet) == "function" then
                         hooksecurefunc(item, "OnCooldownIDSet", function() RequestUpdate() end)
                     end
@@ -767,10 +769,8 @@ end
 ---------------------------------------------------------------------------
 -- Mouseover tooltip
 ---------------------------------------------------------------------------
-local function AddTooltipLines(tt, slot)
-    if not DB or not DB.tooltipEnabled then return end
-    local spellID, isItem = GetActionSpellID(slot)
-    if not spellID then return end
+local function AddTooltipForSpell(tt, spellID, isItem)
+    if not DB or not DB.tooltipEnabled or not spellID then return end
     local v, d = BuildMetrics(spellID, isItem)
     if not v then return end
 
@@ -794,6 +794,18 @@ local function AddTooltipLines(tt, slot)
             GREY[1], GREY[2], GREY[3])
     end
     tt:Show()
+end
+
+local function AddTooltipLines(tt, slot)
+    local spellID, isItem = GetActionSpellID(slot)
+    AddTooltipForSpell(tt, spellID, isItem)
+end
+
+-- Cooldown Manager icons: add our lines after Blizzard has built its tooltip
+OnCDMIconEnter = function(icon)
+    if not GameTooltip:IsOwned(icon) then return end
+    local ok, err = pcall(AddTooltipForSpell, GameTooltip, icon.DPC_GetSpell(icon), false)
+    if not ok then Log("CDM tooltip error: " .. tostring(err)) end
 end
 
 local function HookTooltip()
