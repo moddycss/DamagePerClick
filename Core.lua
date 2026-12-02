@@ -12,6 +12,7 @@ local DEFAULTS = {
     enabled           = true,   -- master switch: numbers on action buttons
     tooltipEnabled    = true,   -- master switch: tooltip section
     useResist         = true,   -- reduce by target's level-based resistance
+    useArmor          = true,   -- reduce physical damage by estimated target armor
     tooltipIncludesSP = false,  -- set true if Forever tooltips already include spell power
     fontSize          = 11,
     cdm               = true,   -- also show numbers on Cooldown Manager icons
@@ -437,6 +438,50 @@ local function GetCurrentComboPoints()
 end
 
 ---------------------------------------------------------------------------
+-- Armor (physical damage). Enemy armor can't be read by addons, so it is
+-- estimated from the target's level: ~59 armor per level puts a level 63
+-- boss at ~3700, the usual Classic boss value. Bleeds ignore armor.
+---------------------------------------------------------------------------
+local ARMOR_PER_LEVEL = 59
+
+local function GetArmorMultiplier()
+    if not DB.useArmor then return 1, 0 end
+    local pl = Safe(UnitLevel("player"))
+    if not pl or pl < 1 then return 1, 0 end
+    local tl = pl                                   -- no target: assume a mob of your level
+    if Safe(UnitExists("target")) and Safe(UnitCanAttack("player", "target")) then
+        tl = Safe(UnitLevel("target")) or pl
+        if tl == -1 then tl = pl + 3 end            -- ?? / boss
+    end
+    local armor = ARMOR_PER_LEVEL * tl
+    local k = 400 + 85 * pl
+    if pl >= 60 then k = 400 + 85 * (pl + 4.5 * (pl - 59)) end
+    local reduction = math.min(0.75, armor / (armor + k))
+    return 1 - reduction, armor
+end
+
+-- Physical ability = no magic school in its text and paid with Rage or Energy
+local function IsPhysicalAbility(spellID, parsed)
+    if parsed.school or parsed.combo then return parsed.combo ~= nil end
+    if not (C_Spell and C_Spell.GetSpellPowerCost) then return false end
+    local ok, list = pcall(C_Spell.GetSpellPowerCost, spellID)
+    if not ok or type(list) ~= "table" then return false end
+    for _, c in ipairs(list) do
+        local t = Safe(c.type)
+        if t == 1 or t == 3 then return true end    -- Rage / Energy
+    end
+    return false
+end
+
+local function IsWandEquipped()
+    if not (GetInventoryItemID and C_Item and C_Item.GetItemInfoInstant) then return false end
+    local itemID = GetInventoryItemID("player", 18)
+    if not itemID then return false end
+    local _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
+    return classID == 2 and subClassID == 19
+end
+
+---------------------------------------------------------------------------
 -- Auto attacks: melee "Attack", hunter "Auto Shot", wand/bow/gun "Shoot", "Throw"
 ---------------------------------------------------------------------------
 local AUTO_ATTACKS = {
@@ -465,10 +510,20 @@ local function CalculateAutoAttack(kind, name, castTime)
         avg = (minD + maxD) / 2
     end
 
+    -- Wands deal magic damage (level resistance), everything else is physical (armor)
+    local mult, armorMult, armor = 1, 1, 0
+    if kind == "ranged" and IsWandEquipped() then
+        mult = GetResistMultiplier(SCHOOLS.arcane)
+    else
+        armorMult, armor = GetArmorMultiplier()
+    end
+    avg, offAvg = avg * mult * armorMult, offAvg * mult * armorMult
+
     local dps = avg / speed + (offAvg > 0 and offAvg / offSpeed or 0)
     local none = { direct = 0, dot = 0, duration = 0 }
     return avg, avg, {
-        name = name, castTime = castTime, mult = 1, sp = 0, realSP = 0, spBonus = 0,
+        armorMult = armorMult, armor = armor,
+        name = name, castTime = castTime, mult = mult, sp = 0, realSP = 0, spBonus = 0,
         directCoef = 0, dotCoef = 0, direct = avg, dot = 0, mana = 0,
         healInstant = 0, healTotal = 0, realHP = 0, hpBonus = 0,
         parsed = { direct = avg, dot = 0, duration = 0, mana = 0, heal = none },
@@ -503,7 +558,12 @@ local function CalculateSpell(spellID, isItem)
         dc, oc = GetCoefficients(spellID, name, castTime, parsed)
     end
     local mult = GetResistMultiplier(parsed.school)
-    local direct = parsed.direct > 0 and (parsed.direct + sp * dc) * mult or 0
+    -- Physical abilities: armor reduces the direct part (bleeds/DoTs ignore armor)
+    local armorMult, armor = 1, 0
+    if parsed.direct > 0 and IsPhysicalAbility(spellID, parsed) then
+        armorMult, armor = GetArmorMultiplier()
+    end
+    local direct = parsed.direct > 0 and (parsed.direct + sp * dc) * mult * armorMult or 0
     local dot    = parsed.dot    > 0 and (parsed.dot    + sp * oc) * mult or 0
     local spBonus = realSP * ((parsed.direct > 0 and dc or 0) + (parsed.dot > 0 and oc or 0)) * mult
 
@@ -526,7 +586,7 @@ local function CalculateSpell(spellID, isItem)
         realSP = realSP, spBonus = spBonus,
         healInstant = healDirect, healTotal = healDirect + healDot,
         realHP = realHP, hpBonus = hpBonus, healDirectCoef = hdc, healDotCoef = hoc,
-        comboPoints = comboPoints,
+        comboPoints = comboPoints, armorMult = armorMult, armor = armor,
     }
 end
 
@@ -929,6 +989,10 @@ local function AddTooltipForSpell(tt, spellID, isItem, noShow)
         tt:AddLine(string.format("Incl. %.0f%% avg. resist vs. target level", (1 - d.mult) * 100),
             GREY[1], GREY[2], GREY[3])
     end
+    if d.armorMult and d.armorMult < 1 and Round(d.direct + d.dot) > 0 then
+        tt:AddLine(string.format("Incl. %.0f%% armor reduction (est. %d armor)",
+            (1 - d.armorMult) * 100, d.armor or 0), GREY[1], GREY[2], GREY[3])
+    end
     if not noShow then tt:Show() end
 end
 
@@ -1011,8 +1075,10 @@ local function BuildReport()
     L("Healing power: %s | Max mana: %s | Base mana regen/s: %.2f",
         tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
 
-    L("Settings: numbers %s, tooltip %s, lower vs higher level %s, tooltips incl. SP %s, font %d",
-        OnOff(DB.enabled), OnOff(DB.tooltipEnabled), OnOff(DB.useResist),
+    local am, ar = GetArmorMultiplier()
+    L("Armor estimate vs target: %d armor -> x%.3f", ar, am)
+    L("Settings: numbers %s, tooltip %s, lower vs higher level %s, armor %s, tooltips incl. SP %s, font %d",
+        OnOff(DB.enabled), OnOff(DB.tooltipEnabled), OnOff(DB.useResist), OnOff(DB.useArmor),
         OnOff(DB.tooltipIncludesSP), DB.fontSize)
     local barOn, tipOn = {}, {}
     for _, m in ipairs(METRICS) do
@@ -1376,6 +1442,16 @@ local function BuildSettings()
         "When ticked, damage numbers are lowered by the average amount a target of that level resists "
             .. "(about 8 resistance per level above you). Same level or lower: no change.",
         "Only affects damage, not healing or mana. With no target, nothing is lowered.",
+    })
+    y = y - 24
+    RootCheck("useArmor", 20, y)
+    local armorText = Text(48, y - 5, "Lower physical damage by enemy armor")
+    Help(armorText, "Lower physical damage by enemy armor", {
+        "Physical attacks (auto attack, Heroic Strike, Sinister Strike, Eviscerate ...) are reduced by "
+            .. "the enemy's armor.",
+        "Addons can't read an enemy's armor, so it is estimated from its level (about 59 armor per "
+            .. "level, e.g. ~3700 for a level 63 boss). Without a target, an enemy of your level is assumed.",
+        "Bleeds (Rend, Rupture, Garrote), spells and wands are not affected.",
     })
     y = y - 24
     RootCheck("tooltipIncludesSP", 20, y)
