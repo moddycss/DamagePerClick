@@ -1,4 +1,4 @@
--- DamagePerClick
+-- DamagePerClick - created with the help of AI (Claude). MIT licensed.
 -- Shows expected spell numbers (damage, healing, mana, DPS ...) on your action
 -- bar buttons and in their mouseover tooltip. Every number can be switched on
 -- or off separately for the button and for the tooltip in the settings window.

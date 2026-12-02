@@ -3,6 +3,8 @@
 A World of Warcraft: Forever addon that shows the expected (non-crit) numbers of
 every spell directly on your action bar buttons and in their mouseover tooltip.
 
+*Created with the help of AI (Claude).*
+
 - Instant damage, total damage (instant + DoT), DPS, damage per Mana/Rage/Energy
 - Instant healing, total healing, HPS, healing per resource
 - Mana gained (Evocation, mana gems, Life Tap ...)
@@ -19,6 +21,11 @@ Copy the `DamagePerClick` folder to `World of Warcraft\_forever_\Interface\AddOn
 ## Versioning
 `WoWpatch.Release.Major.Minor`. Work in progress lives on the `dev` branch;
 `main` only gets approved releases.
+
+## Why was it made with AI?
+DamagePerClick was created with the help of AI (Claude). The ideas, testing and decisions are
+the author's, and the code was written together with Claude. The whole source is open (MIT
+license), so anyone can read exactly what it does.
 
 ## License
 MIT
