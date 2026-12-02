@@ -13,7 +13,7 @@ local DEFAULTS = {
     tooltipEnabled    = true,   -- master switch: tooltip section
     useResist         = true,   -- reduce by target's level-based resistance
     useArmor          = true,   -- reduce physical damage by estimated target armor
-    tooltipIncludesSP = false,  -- set true if Forever tooltips already include spell power
+    tooltipIncludesSP = true,   -- modern tooltips show damage incl. spell power and talents
     fontSize          = 11,
     cdm               = true,   -- also show numbers on Cooldown Manager icons
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
@@ -144,8 +144,16 @@ end
 -- Healing. Returns { direct, dot, duration } and the text with heal parts blanked
 local function ParseHeal(text)
     local h = { direct = 0, dot = 0, duration = 0 }
-    if not (text:find("heal") or text:find("restore") or text:find("regenerat")) then return h, text end
+    if not (text:find("heal") or text:find("restore") or text:find("regenerat")
+            or text:find("absorb")) then return h, text end
     local s, e, a, b, c
+
+    -- Shields count as healing: "absorbing 44 damage", "absorbs 165 fire damage"
+    s, e, a = text:find("absorb%a*%s+(%d+)%s+%a*%s*damage")
+    if s then
+        h.direct, h.absorb = tonumber(a), true
+        return h, Blank(text, s, e)
+    end
 
     -- Percentage of your health (Cannibalize: "7% of total health every 2 sec for 10 sec")
     local maxHP = Safe(UnitHealthMax("player")) or 0
@@ -342,10 +350,13 @@ local function GetSpellData(spellID)
     return name, Safe(castTime) or 0, Safe(desc), Safe(maxRange)
 end
 
-local function IsChanneled(spellID)
-    if not (C_TooltipInfo and C_TooltipInfo.GetSpellByID) then return false end
+-- Per-spell results that never change for a given spell ID (wiped on SPELLS_CHANGED)
+local channelCache, kindCache = {}, {}
+
+local function IsChanneledUncached(spellID)
+    if not (C_TooltipInfo and C_TooltipInfo.GetSpellByID) then return nil end
     local ok, data = pcall(C_TooltipInfo.GetSpellByID, spellID)
-    if not ok or not data or not data.lines then return false end
+    if not ok or not data or not data.lines then return nil end
     for _, line in ipairs(data.lines) do
         local t = Safe(line.leftText)
         if t and t:lower():find("channeled") then return true end
@@ -353,6 +364,16 @@ local function IsChanneled(spellID)
         if t and t:lower():find("channeled") then return true end
     end
     return false
+end
+
+local function IsChanneled(spellID)
+    local c = channelCache[spellID]
+    if c == nil then
+        c = IsChanneledUncached(spellID)
+        if c == nil then return false end   -- data not ready: don't cache, try again later
+        channelCache[spellID] = c
+    end
+    return c
 end
 
 local function LowLevelPenalty(spellID)
@@ -473,17 +494,48 @@ local function PaidWithRageOrEnergy(spellID)
     return false
 end
 
--- Is the damage physical (armor) or magic (resistance)?
---   1. magic school named in the tooltip       -> magic
---   2. finishing move / mentions weapon damage  -> physical
---   3. otherwise by range: melee/self (<= 8 yd) -> physical, ranged -> magic
---   4. range unknown: Rage/Energy cost          -> physical
-local function IsPhysicalDamage(spellID, parsed, desc, maxRange)
-    if parsed.school then return false end
-    if parsed.combo then return true end
-    if desc and desc:lower():find("weapon") then return true end
-    if maxRange then return maxRange <= 8 end
-    return PaidWithRageOrEnergy(spellID)
+-- Spells whose tooltip doesn't say what they are. Add to this list when the
+-- debug window shows a spell sorted wrong. Name (lower case) -> school.
+local DAMAGE_TYPE_EXCEPTIONS = {
+    ["corruption"]     = "shadow",
+    ["curse of agony"] = "shadow",
+    ["siphon life"]    = "shadow",
+    ["drain life"]     = "shadow",
+    ["drain soul"]     = "shadow",
+    ["drain mana"]     = "shadow",
+    ["mana burn"]      = "shadow",
+    ["life tap"]       = "shadow",
+    ["intercept"]      = "physical",
+    ["deadly throw"]   = "physical",
+}
+
+-- Is the damage physical (armor) or magic (resistance)? Checked in order:
+--   1. magic school named in the tooltip          -> magic
+--   2. finishing move / mentions weapon damage     -> physical
+--   3. on the exception list                       -> as listed
+--   4. by range: melee/self (<= 8 yd) -> physical, ranged -> magic
+--   5. range unknown: Rage/Energy cost             -> physical
+-- The answer never changes for a spell, so it is worked out once and cached.
+local function ClassifyDamage(spellID, name, parsed, desc, maxRange)
+    local c = kindCache[spellID]
+    if c then return c end
+    c = {}
+    local ex = name and DAMAGE_TYPE_EXCEPTIONS[name:lower()]
+    if parsed.school then
+        c.physical, c.rule = false, "school in tooltip"
+    elseif parsed.combo then
+        c.physical, c.rule = true, "finishing move"
+    elseif desc and desc:lower():find("weapon") then
+        c.physical, c.rule = true, "mentions weapon"
+    elseif ex then
+        c.physical, c.school, c.rule = ex == "physical", SCHOOLS[ex], "exception list"
+    elseif maxRange then
+        c.physical, c.rule = maxRange <= 8, "range " .. maxRange .. " yd"
+    else
+        c.physical, c.rule = PaidWithRageOrEnergy(spellID), "cost type"
+    end
+    kindCache[spellID] = c
+    return c
 end
 
 local function IsWandEquipped()
@@ -562,7 +614,9 @@ local function CalculateSpell(spellID, isItem)
         if not e then return nil end
         parsed.direct, parsed.dot, parsed.duration = e.direct, e.dot, e.duration
     end
-    local physical = (parsed.direct > 0 or parsed.dot > 0) and IsPhysicalDamage(spellID, parsed, desc, maxRange)
+    local kind = (parsed.direct > 0 or parsed.dot > 0) and ClassifyDamage(spellID, name, parsed, desc, maxRange)
+    local physical = kind and kind.physical or false
+    if kind and kind.school and not parsed.school then parsed.school = kind.school end
     local noScale = isItem or physical                -- physical damage: no spell power
 
     -- Damage ----------------------------------------------------------
@@ -588,7 +642,12 @@ local function CalculateSpell(spellID, isItem)
     if h.direct > 0 or h.dot > 0 then
         realHP = (isItem or h.noScale) and 0 or GetHealingPower()
         local hp = DB.tooltipIncludesSP and 0 or realHP
-        if not isItem and not h.noScale then hdc, hoc = GetCoefficients(spellID, name, castTime, h) end
+        if h.absorb then
+            local o = name and OVERRIDES[name]
+            hdc = o and o.direct or 0.1      -- Classic shields: ~10% of healing power
+        elseif not isItem and not h.noScale then
+            hdc, hoc = GetCoefficients(spellID, name, castTime, h)
+        end
         healDirect = h.direct > 0 and h.direct + hp * hdc or 0
         healDot    = h.dot    > 0 and h.dot    + hp * hoc or 0
     end
@@ -602,7 +661,8 @@ local function CalculateSpell(spellID, isItem)
         healInstant = healDirect, healTotal = healDirect + healDot,
         realHP = realHP, hpBonus = hpBonus, healDirectCoef = hdc, healDotCoef = hoc,
         comboPoints = comboPoints, armorMult = armorMult, armor = armor,
-        physical = physical, maxRange = maxRange,
+        physical = physical, maxRange = maxRange, kindRule = kind and kind.rule,
+        absorb = parsed.heal.absorb,
     }
 end
 
@@ -769,7 +829,7 @@ local function BuildMetrics(spellID, isItem)
         if hybrid then
             v.healInstant = { bar = hi, tip = { { "Instant healing", hi } } }
         end
-        v.healTotal = { bar = ht, tip = { { "Total healing",
+        v.healTotal = { bar = ht, tip = { { d.absorb and "Total healing (absorb)" or "Total healing",
             hybrid and string.format("%d  (%d + %d HoT)", ht, hi, ht - hi) or ht } } }
 
         local sec, how = GetUseTime(spellID, d, d.parsed.heal.duration)
@@ -1144,9 +1204,9 @@ local function BuildReport()
                     L("  Finisher table: %s | current combo points %s", table.concat(rows, ", "),
                         tostring(d.comboPoints))
                 end
-                L("  Damage type: %s (school in text %s, range %s yd)",
+                L("  Damage type: %s, decided by: %s (school %s, range %s yd)",
                     d.physical and "physical (armor)" or "magic (resistance)",
-                    tostring(p.school), tostring(d.maxRange))
+                    tostring(d.kindRule), tostring(p.school), tostring(d.maxRange))
                 L("  Parsed damage: direct %.1f, DoT %.1f over %ss, school %s",
                     p.direct, p.dot, tostring(p.duration), tostring(p.school))
                 L("  Parsed heal: direct %.1f, HoT %.1f over %ss | mana +%.1f",
@@ -1543,6 +1603,10 @@ f:SetScript("OnEvent", function(self, event, arg1, arg2)
                 DB[k] = v
             end
         end
+        if not DB.migratedIncludesSP then      -- 1.0.14.0: default changed to on
+            DB.tooltipIncludesSP = true
+            DB.migratedIncludesSP = true
+        end
         self:UnregisterEvent("ADDON_LOADED")
 
         local events = {
@@ -1563,6 +1627,9 @@ f:SetScript("OnEvent", function(self, event, arg1, arg2)
             pcall(self.RegisterUnitEvent, self, ev, "player")
         end
         return
+    end
+    if event == "SPELLS_CHANGED" or event == "PLAYER_LEVEL_UP" then
+        wipe(channelCache); wipe(kindCache)
     end
     if event == "PLAYER_LOGIN" then
         CollectButtons(); HookTooltip()
