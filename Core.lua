@@ -14,6 +14,7 @@ local DEFAULTS = {
     useResist         = true,   -- reduce by target's level-based resistance
     tooltipIncludesSP = false,  -- set true if Forever tooltips already include spell power
     fontSize          = 11,
+    cdm               = true,   -- also show numbers on Cooldown Manager icons
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
     -- which numbers are shown on the action buttons
     bar = {
@@ -641,11 +642,86 @@ local function LayoutButton(ov, v)
     end
 end
 
+---------------------------------------------------------------------------
+-- Cooldown Manager icons (Essential / Utility / Tracked Buffs)
+---------------------------------------------------------------------------
+local CDM_VIEWERS = { "EssentialCooldownViewer", "UtilityCooldownViewer", "BuffIconCooldownViewer" }
+local cdmIcons = {}
+local hookedViewers = {}
+local RequestUpdate   -- defined below
+
+local function GetCDMSpellID(item)
+    local id
+    if item.GetSpellID then
+        local ok, v = pcall(item.GetSpellID, item)
+        if ok then id = Safe(v) end
+    end
+    if not id and item.GetCooldownInfo then
+        local ok, info = pcall(item.GetCooldownInfo, item)
+        if ok and type(info) == "table" then
+            id = Safe(info.overrideSpellID) or Safe(info.spellID)
+        end
+    end
+    if not id and item.GetCooldownID and C_CooldownViewer
+       and C_CooldownViewer.GetCooldownViewerCooldownInfo then
+        local ok, cdID = pcall(item.GetCooldownID, item)
+        cdID = ok and Safe(cdID)
+        if cdID then
+            local ok2, info = pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo, cdID)
+            if ok2 and type(info) == "table" then
+                id = Safe(info.overrideSpellID) or Safe(info.spellID)
+            end
+        end
+    end
+    if type(id) == "number" and id > 0 then return id end
+    return nil
+end
+
+-- Picks up new icons (the Cooldown Manager creates/reuses them on the fly)
+local function CollectCDM()
+    for _, name in ipairs(CDM_VIEWERS) do
+        local viewer = _G[name]
+        if viewer then
+            if not hookedViewers[viewer] then
+                hookedViewers[viewer] = true
+                for _, method in ipairs({ "RefreshLayout", "RefreshData", "OnAcquireItemFrame" }) do
+                    if type(viewer[method]) == "function" then
+                        hooksecurefunc(viewer, method, function() RequestUpdate() end)
+                    end
+                end
+            end
+            local items
+            if viewer.GetItemFrames then
+                local ok, list = pcall(viewer.GetItemFrames, viewer)
+                if ok and type(list) == "table" then items = list end
+            end
+            items = items or { viewer:GetChildren() }
+            for _, item in ipairs(items) do
+                if not item.DPC and (item.GetSpellID or item.GetCooldownInfo or item.GetCooldownID) then
+                    CreateOverlay(item)
+                    item.DPC_GetSpell = GetCDMSpellID
+                    table.insert(cdmIcons, item)
+                    if type(item.OnCooldownIDSet) == "function" then
+                        hooksecurefunc(item, "OnCooldownIDSet", function() RequestUpdate() end)
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function UpdateButton(button)
     local ov = button.DPC
     if not ov then return end
-    if not DB.enabled then LayoutButton(ov, nil); return end
-    local spellID, isItem = GetActionSpellID(GetActionSlot(button))
+    local isCDM = button.DPC_GetSpell ~= nil
+    if not DB.enabled or (isCDM and not DB.cdm) then LayoutButton(ov, nil); return end
+    local spellID, isItem
+    if isCDM then
+        if not button:IsShown() then LayoutButton(ov, nil); return end
+        spellID = button.DPC_GetSpell(button)
+    else
+        spellID, isItem = GetActionSpellID(GetActionSlot(button))
+    end
     if not spellID then LayoutButton(ov, nil); return end
     local v = BuildMetrics(spellID, isItem)
     if not v and Spell and Spell.CreateFromSpellID then
@@ -660,10 +736,12 @@ end
 
 local function UpdateAll()
     for _, button in ipairs(buttons) do UpdateButton(button) end
+    CollectCDM()
+    for _, icon in ipairs(cdmIcons) do UpdateButton(icon) end
 end
 
 local pending = false
-local function RequestUpdate()
+RequestUpdate = function()
     if pending then return end
     pending = true
     C_Timer.After(0.1, function()
@@ -777,7 +855,7 @@ local function BuildReport()
     end
     L("Button numbers: %s", table.concat(barOn, ", "))
     L("Tooltip numbers: %s", table.concat(tipOn, ", "))
-    L("Action buttons found: %d", #buttons)
+    L("Action buttons found: %d | Cooldown Manager icons: %d", #buttons, #cdmIcons)
     L("")
     L("=== Spells on action bars ===")
 
@@ -816,6 +894,16 @@ local function BuildReport()
                 end
             end
         end
+    end
+
+    L("")
+    L("=== Cooldown Manager icons ===")
+    if #cdmIcons == 0 then L("(none found)") end
+    for _, icon in ipairs(cdmIcons) do
+        local id = icon.DPC_GetSpell(icon)
+        local name = id and GetSpellData(id)
+        L("  %s: spell %s %s, shown %s", tostring(icon:GetParent() and icon:GetParent():GetName()),
+            tostring(id), tostring(name), tostring(icon:IsShown()))
     end
 
     L("")
@@ -994,6 +1082,9 @@ local function BuildSettings()
     Text(16, y - 5, "Show (all on/off)")
     RootCheck("enabled", COL_BUTTON, y)
     RootCheck("tooltipEnabled", COL_TIP, y)
+    y = y - 24
+    Text(16, y - 5, "Also on Cooldown Manager icons")
+    RootCheck("cdm", COL_BUTTON, y)
     y = y - 28
 
     -- One row per number
@@ -1182,6 +1273,8 @@ f:SetScript("OnEvent", function(self, event, arg1)
             "PLAYER_TARGET_CHANGED", "PLAYER_LEVEL_UP",
             "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED",
             "PLAYER_DAMAGE_DONE_MODS",
+            "COOLDOWN_VIEWER_DATA_LOADED", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED",
+            "EDIT_MODE_LAYOUTS_UPDATED",
         }
         for _, ev in ipairs(events) do pcall(self.RegisterEvent, self, ev) end
         for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS" }) do
