@@ -354,7 +354,8 @@ end
 -- Average partial-resist reduction from the target's level-based resistance.
 local function GetResistMultiplier(school)
     if not DB.useResist or not school then return 1 end
-    if not UnitExists("target") or not UnitCanAttack("player", "target") then return 1 end
+    -- In instances/combat these can be "secret"; Safe() turns that into "unknown"
+    if not Safe(UnitExists("target")) or not Safe(UnitCanAttack("player", "target")) then return 1 end
     local pl = Safe(UnitLevel("player"))
     local tl = Safe(UnitLevel("target"))
     if not pl or not tl or pl < 1 then return 1 end
@@ -859,9 +860,9 @@ local function BuildReport()
 
     local _, class = UnitClass("player")
     L("Player: %s level %s", tostring(class), tostring(Safe(UnitLevel("player"))))
-    if UnitExists("target") then
+    if Safe(UnitExists("target")) then
         L("Target: %s level %s, attackable %s", tostring(Safe(UnitName("target"))),
-            tostring(Safe(UnitLevel("target"))), tostring(UnitCanAttack("player", "target")))
+            tostring(Safe(UnitLevel("target"))), tostring(Safe(UnitCanAttack("player", "target"))))
     else
         L("Target: none")
     end
