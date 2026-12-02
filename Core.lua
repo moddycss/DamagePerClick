@@ -207,6 +207,43 @@ local function ParseDescription(desc)
         if not r.school and word and SCHOOLS[word] then r.school = SCHOOLS[word] end
     end
 
+    -- Finishing moves: "1 point : 6-10 damage", "2 points: 40 damage over 10 sec" ...
+    local combo, comboMax = {}, 0
+    local pos = 1
+    while true do
+        local s1, e1, n = text:find("(%d) points?%s*:", pos)
+        if not s1 then break end
+        local nextStart = text:find("%d points?%s*:", e1 + 1)
+        local rest = text:sub(e1 + 1, (nextStart or #text + 1) - 1)
+        rest = rest:match("^[^\n]*") or rest
+        n = tonumber(n)
+        if rest:find("damage") then
+            local entry = { direct = 0, dot = 0, duration = 0 }
+            local a, b = rest:match("(%d+)%s*%-%s*(%d+)")
+            if not a then a, b = rest:match("(%d+) to (%d+)") end
+            local over = rest:match("over (%d+%.?%d*) sec")
+            if a then
+                entry.direct = (tonumber(a) + tonumber(b)) / 2
+            else
+                local single = rest:match("(%d+)")
+                if single and over then
+                    entry.dot, entry.duration = tonumber(single), tonumber(over)
+                elseif single then
+                    entry.direct = tonumber(single)
+                end
+            end
+            if entry.direct > 0 or entry.dot > 0 then
+                combo[n] = entry
+                if n > comboMax then comboMax = n end
+            end
+        end
+        pos = e1 + 1
+    end
+    if comboMax > 0 then
+        r.combo, r.comboMax = combo, comboMax
+        return r            -- damage comes from the table, nothing else to parse
+    end
+
     local s, e, a, b, c, d
 
     -- 1) Periodic, written per tick ------------------------------------
@@ -367,17 +404,41 @@ local function GetResistMultiplier(school)
     return 1 - avg
 end
 
+-- Current combo points (nil if the game hides the value)
+local function GetCurrentComboPoints()
+    local cp
+    if UnitPower and Enum and Enum.PowerType and Enum.PowerType.ComboPoints then
+        cp = Safe(UnitPower("player", Enum.PowerType.ComboPoints))
+    end
+    if (not cp or cp == 0) and GetComboPoints then
+        local alt = Safe(GetComboPoints("player", "target"))
+        if alt and alt > 0 then cp = alt end
+    end
+    return cp
+end
+
 -- Returns instant, total, breakdown   (or nil)
 local function CalculateSpell(spellID, isItem)
     local name, castTime, desc = GetSpellData(spellID)
     local parsed = ParseDescription(desc)
     if not parsed then return nil end
 
+    -- Finishing move: use the row for the current combo points (0 = nothing)
+    local comboPoints
+    if parsed.combo then
+        comboPoints = GetCurrentComboPoints()
+        if not comboPoints or comboPoints < 1 then return nil end
+        local e = parsed.combo[math.min(comboPoints, parsed.comboMax)]
+        if not e then return nil end
+        parsed.direct, parsed.dot, parsed.duration = e.direct, e.dot, e.duration
+    end
+    local noScale = isItem or parsed.combo ~= nil     -- physical finishers: no spell power
+
     -- Damage ----------------------------------------------------------
-    local realSP = isItem and 0 or GetSpellPower(parsed.school)
+    local realSP = noScale and 0 or GetSpellPower(parsed.school)
     local sp = DB.tooltipIncludesSP and 0 or realSP
     local dc, oc = 0, 0
-    if not isItem and (parsed.direct > 0 or parsed.dot > 0) then
+    if not noScale and (parsed.direct > 0 or parsed.dot > 0) then
         dc, oc = GetCoefficients(spellID, name, castTime, parsed)
     end
     local mult = GetResistMultiplier(parsed.school)
@@ -404,6 +465,7 @@ local function CalculateSpell(spellID, isItem)
         realSP = realSP, spBonus = spBonus,
         healInstant = healDirect, healTotal = healDirect + healDot,
         realHP = realHP, hpBonus = hpBonus, healDirectCoef = hdc, healDotCoef = hoc,
+        comboPoints = comboPoints,
     }
 end
 
@@ -531,7 +593,7 @@ local function BuildMetrics(spellID, isItem)
         if hybrid then
             v.dmgInstant = { bar = i, tip = { { "Instant damage", i } } }
         end
-        v.dmgTotal = { bar = t, tip = { { "Total damage",
+        v.dmgTotal = { bar = t, tip = { { d.comboPoints and ("Total damage (" .. d.comboPoints .. " combo points)") or "Total damage",
             hybrid and string.format("%d  (%d + %d DoT)", t, i, t - i) or t } } }
 
         local sec, how = GetUseTime(spellID, d, d.parsed.duration)
@@ -909,9 +971,24 @@ local function BuildReport()
 
             local instant, total, d = CalculateSpell(id, isItem)
             if not d then
-                L("  -> nothing recognised in the text")
+                local pd = ParseDescription(desc)
+                if pd and pd.combo then
+                    L("  -> finishing move, %d rows read; shows nothing at %s combo points",
+                        pd.comboMax, tostring(GetCurrentComboPoints()))
+                else
+                    L("  -> nothing recognised in the text")
+                end
             else
                 local p, h = d.parsed, d.parsed.heal
+                if p.combo then
+                    local rows = {}
+                    for n = 1, p.comboMax do
+                        local e = p.combo[n]
+                        if e then table.insert(rows, string.format("%d: %.0f+%.0f", n, e.direct, e.dot)) end
+                    end
+                    L("  Finisher table: %s | current combo points %s", table.concat(rows, ", "),
+                        tostring(d.comboPoints))
+                end
                 L("  Parsed damage: direct %.1f, DoT %.1f over %ss, school %s",
                     p.direct, p.dot, tostring(p.duration), tostring(p.school))
                 L("  Parsed heal: direct %.1f, HoT %.1f over %ss | mana +%.1f",
@@ -1280,7 +1357,10 @@ end
 ---------------------------------------------------------------------------
 local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
-f:SetScript("OnEvent", function(self, event, arg1)
+f:SetScript("OnEvent", function(self, event, arg1, arg2)
+    if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
+        if arg2 ~= "COMBO_POINTS" then return end     -- ignore energy/mana ticks
+    end
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
         DamagePerClickDB = DamagePerClickDB or {}
@@ -1308,7 +1388,8 @@ f:SetScript("OnEvent", function(self, event, arg1)
             "EDIT_MODE_LAYOUTS_UPDATED",
         }
         for _, ev in ipairs(events) do pcall(self.RegisterEvent, self, ev) end
-        for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS" }) do
+        pcall(self.RegisterEvent, self, "PLAYER_TARGET_CHANGED")
+        for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS", "UNIT_POWER_FREQUENT" }) do
             pcall(self.RegisterUnitEvent, self, ev, "player")
         end
         return
