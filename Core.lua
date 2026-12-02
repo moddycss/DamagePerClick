@@ -16,6 +16,7 @@ local DEFAULTS = {
     tooltipIncludesSP = true,   -- modern tooltips show damage incl. spell power and talents
     fontSize          = 11,
     cdm               = true,   -- also show numbers on Cooldown Manager icons
+    showKill          = true,   -- skull on the button if the next cast kills the target
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
     -- which numbers are shown on the action buttons
     bar = {
@@ -1055,12 +1056,34 @@ local function CreateOverlay(button)
         ov.fs[m.key] = ov:CreateFontString(nil, "OVERLAY")
     end
     StyleLabels(ov)
+
+    -- Skull (raid target icon 8), lower middle: next cast kills the target
+    ov.skull = ov:CreateTexture(nil, "OVERLAY")
+    ov.skull:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
+    ov.skull:SetSize(14, 14)
+    ov.skull:SetPoint("BOTTOM", ov, "BOTTOM", 0, 2)
+    ov.skull:Hide()
+
     button.DPC = ov
     return ov
 end
 
+-- Would the damage of one cast kill the current target?
+-- Target health can be hidden from addons in combat: then no skull is shown.
+local function WillKill(d)
+    if not DB.showKill or not d then return false end
+    local dmg = (d.direct or 0) + (d.dot or 0)
+    if dmg <= 0 then return false end
+    if not Safe(UnitExists("target")) or not Safe(UnitCanAttack("player", "target")) then return false end
+    if Safe(UnitIsDead("target")) then return false end
+    local hp = Safe(UnitHealth("target"))
+    if not hp or hp <= 0 then return false end
+    return dmg >= hp
+end
+
 local function LayoutButton(ov, v)
     for _, fs in pairs(ov.fs) do fs:Hide(); fs:ClearAllPoints() end
+    if ov.skull then ov.skull:Hide() end
     if not v then return end
 
     local stacks, order = {}, {}
@@ -1178,7 +1201,7 @@ local function UpdateButton(button)
         spellID, isItem = GetActionSpellID(GetActionSlot(button))
     end
     if not spellID then LayoutButton(ov, nil); return end
-    local v = BuildMetrics(spellID, isItem)
+    local v, d = BuildMetrics(spellID, isItem)
     if not v and Spell and Spell.CreateFromSpellID then
         -- description may not be cached yet; retry once it loads
         local spell = Spell:CreateFromSpellID(spellID)
@@ -1187,6 +1210,7 @@ local function UpdateButton(button)
         end
     end
     LayoutButton(ov, v)
+    if v and ov.skull and WillKill(d) then ov.skull:Show() end
 end
 
 -- Each button is updated on its own: if one spell fails (e.g. a value the game
@@ -1258,6 +1282,9 @@ local function AddTooltipForSpell(tt, spellID, isItem, noShow)
         end
     end
     if not any then return end
+    if WillKill(d) then
+        tt:AddLine("Next cast kills the target", 1, 0.3, 0.3)
+    end
     if d.mult < 1 and Round(d.direct + d.dot) > 0 then
         tt:AddLine(string.format("Incl. %.0f%% avg. resist vs. target level", (1 - d.mult) * 100),
             GREY[1], GREY[2], GREY[3])
@@ -1337,6 +1364,8 @@ local function BuildReport()
     if Safe(UnitExists("target")) then
         L("Target: %s level %s, attackable %s", tostring(Safe(UnitName("target"))),
             tostring(Safe(UnitLevel("target"))), tostring(Safe(UnitCanAttack("player", "target"))))
+        local hp = Safe(UnitHealth("target"))
+        L("Target health: %s (for the kill skull)", hp and tostring(hp) or "hidden by the game")
     else
         L("Target: none")
     end
@@ -1610,6 +1639,9 @@ local function BuildSettings()
     y = y - 24
     Text(16, y - 5, "Also on Cooldown Manager icons")
     RootCheck("cdm", COL_BUTTON, y)
+    y = y - 24
+    Text(16, y - 5, "Skull if next cast kills the target")
+    RootCheck("showKill", COL_BUTTON, y)
     y = y - 28
 
     -- One row per number
@@ -1827,8 +1859,9 @@ OnEvent = function(self, event, arg1, arg2)
         pcall(self.RegisterEvent, self, "PLAYER_TARGET_CHANGED")
         for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS", "UNIT_POWER_FREQUENT",
                               "UNIT_ATTACK_SPEED", "UNIT_DAMAGE", "UNIT_RANGEDDAMAGE",
-                              "UNIT_ATTACK_POWER", "UNIT_RANGED_ATTACK_POWER", "UNIT_MAXHEALTH" }) do
-            if ev == "UNIT_AURA" then
+                              "UNIT_ATTACK_POWER", "UNIT_RANGED_ATTACK_POWER", "UNIT_MAXHEALTH",
+                              "UNIT_HEALTH" }) do
+            if ev == "UNIT_AURA" or ev == "UNIT_HEALTH" then
                 pcall(self.RegisterUnitEvent, self, ev, "player", "target")   -- target: armor debuffs
             else
                 pcall(self.RegisterUnitEvent, self, ev, "player")
