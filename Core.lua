@@ -65,6 +65,13 @@ local function Safe(v)
     return v
 end
 
+-- Small in-memory log shown in the debug window
+local logLines = {}
+local function Log(msg)
+    table.insert(logLines, date("%H:%M:%S") .. "  " .. tostring(msg))
+    if #logLines > 60 then table.remove(logLines, 1) end
+end
+
 local function Round(x)
     return math.floor(x + 0.5)
 end
@@ -394,7 +401,7 @@ local function CalculateSpell(spellID, isItem)
         mana = parsed.mana or 0,
         realSP = realSP, spBonus = spBonus,
         healInstant = healDirect, healTotal = healDirect + healDot,
-        realHP = realHP, hpBonus = hpBonus,
+        realHP = realHP, hpBonus = hpBonus, healDirectCoef = hdc, healDotCoef = hoc,
     }
 end
 
@@ -661,7 +668,8 @@ local function RequestUpdate()
     pending = true
     C_Timer.After(0.1, function()
         pending = false
-        UpdateAll()
+        local ok, err = pcall(UpdateAll)
+        if not ok then Log("Update error: " .. tostring(err)) end
     end)
 end
 
@@ -713,7 +721,8 @@ end
 local function HookTooltip()
     if GameTooltip and GameTooltip.SetAction then
         hooksecurefunc(GameTooltip, "SetAction", function(tt, slot)
-            pcall(AddTooltipLines, tt, slot)
+            local ok, err = pcall(AddTooltipLines, tt, slot)
+            if not ok then Log("Tooltip error (slot " .. tostring(slot) .. "): " .. tostring(err)) end
         end)
     end
 end
@@ -721,23 +730,166 @@ end
 ---------------------------------------------------------------------------
 -- Debug
 ---------------------------------------------------------------------------
-local function Debug()
+---------------------------------------------------------------------------
+-- Debug window: a copy-friendly text report
+---------------------------------------------------------------------------
+local function GetVersion()
+    local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    return get and get(ADDON, "Version") or "?"
+end
+
+local function OnOff(v) return v and "on" or "off" end
+
+local function BuildReport()
+    local out = {}
+    local function L(fmt, ...) table.insert(out, select("#", ...) > 0 and string.format(fmt, ...) or fmt) end
+
+    local version, build, _, interface = GetBuildInfo()
+    L("DamagePerClick debug report")
+    L("Addon %s | Client %s build %s interface %s | %s", GetVersion(), tostring(version),
+        tostring(build), tostring(interface), date("%Y-%m-%d %H:%M"))
+
+    local _, class = UnitClass("player")
+    L("Player: %s level %s", tostring(class), tostring(Safe(UnitLevel("player"))))
+    if UnitExists("target") then
+        L("Target: %s level %s, attackable %s", tostring(Safe(UnitName("target"))),
+            tostring(Safe(UnitLevel("target"))), tostring(UnitCanAttack("player", "target")))
+    else
+        L("Target: none")
+    end
+
+    local sp = {}
+    for name, idx in pairs(SCHOOLS) do
+        table.insert(sp, name .. " " .. (GetSpellBonusDamage and tostring(Safe(GetSpellBonusDamage(idx))) or "?"))
+    end
+    table.sort(sp)
+    L("Spell power: %s", table.concat(sp, ", "))
+    L("Healing power: %s | Max mana: %s | Base mana regen/s: %.2f",
+        tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
+
+    L("Settings: numbers %s, tooltip %s, lower vs higher level %s, tooltips incl. SP %s, font %d",
+        OnOff(DB.enabled), OnOff(DB.tooltipEnabled), OnOff(DB.useResist),
+        OnOff(DB.tooltipIncludesSP), DB.fontSize)
+    local barOn, tipOn = {}, {}
+    for _, m in ipairs(METRICS) do
+        if DB.bar[m.key] then table.insert(barOn, m.key) end
+        if DB.tip[m.key] then table.insert(tipOn, m.key) end
+    end
+    L("Button numbers: %s", table.concat(barOn, ", "))
+    L("Tooltip numbers: %s", table.concat(tipOn, ", "))
+    L("Action buttons found: %d", #buttons)
+    L("")
+    L("=== Spells on action bars ===")
+
     local seen = {}
-    Print("Breakdown per spell on your bars:")
     for _, button in ipairs(buttons) do
-        local id, isItem = GetActionSpellID(GetActionSlot(button))
+        local slot = GetActionSlot(button)
+        local id, isItem = GetActionSpellID(slot)
         if id and not seen[id] then
             seen[id] = true
+            local name, castTime, desc = GetSpellData(id)
+            L("")
+            L("[slot %s] %s (spell %d)%s", tostring(slot), tostring(name), id, isItem and " [item]" or "")
+            L("  Text: %s", (desc or "<empty>"):gsub("\r?\n", " / "))
+            local costs = {}
+            for _, c in ipairs(GetResourceCosts(id)) do
+                table.insert(costs, string.format("%s %.0f", c.name, c.cost))
+            end
+            L("  Cast %d ms | channeled %s | cost %s", castTime, tostring(IsChanneled(id)),
+                #costs > 0 and table.concat(costs, ", ") or "none")
+
             local instant, total, d = CalculateSpell(id, isItem)
-            if d then
-                print(string.format(
-                    "  %s (%d): base %.0f + %.0f DoT over %ss | school %s | SP %d | coef %.3f / %.3f | resist x%.2f => %d / %d | mana +%d",
-                    d.name or "?", id, d.parsed.direct, d.parsed.dot, d.parsed.duration,
-                    tostring(d.parsed.school), d.sp, d.directCoef, d.dotCoef, d.mult,
-                    Round(instant), Round(total), Round(d.mana)))
+            if not d then
+                L("  -> nothing recognised in the text")
+            else
+                local p, h = d.parsed, d.parsed.heal
+                L("  Parsed damage: direct %.1f, DoT %.1f over %ss, school %s",
+                    p.direct, p.dot, tostring(p.duration), tostring(p.school))
+                L("  Parsed heal: direct %.1f, HoT %.1f over %ss | mana +%.1f",
+                    h.direct, h.dot, tostring(h.duration), d.mana)
+                L("  Damage: SP %s (used %s) coef %.3f / %.3f, resist x%.3f -> instant %.1f, total %.1f",
+                    tostring(d.realSP), tostring(d.sp), d.directCoef, d.dotCoef, d.mult, instant, total)
+                if d.healTotal > 0 then
+                    L("  Healing: HP %s coef %.3f / %.3f -> instant %.1f, total %.1f",
+                        tostring(d.realHP), d.healDirectCoef or 0, d.healDotCoef or 0,
+                        d.healInstant, d.healTotal)
+                end
             end
         end
     end
+
+    L("")
+    L("=== Log ===")
+    if #logLines == 0 then L("(empty)") end
+    for _, line in ipairs(logLines) do L(line) end
+
+    -- "|" is an escape character in WoW text; double it so the raw text is copied
+    return (table.concat(out, "\n"):gsub("|", "||"))
+end
+
+local debugFrame
+
+local function BuildDebugWindow()
+    local fr = CreateFrame("Frame", "DamagePerClickDebug", UIParent, "BasicFrameTemplateWithInset")
+    fr:SetSize(620, 440)
+    fr:SetPoint("CENTER")
+    fr:SetFrameStrata("DIALOG")
+    fr:SetMovable(true)
+    fr:EnableMouse(true)
+    fr:RegisterForDrag("LeftButton")
+    fr:SetScript("OnDragStart", fr.StartMoving)
+    fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
+    fr:Hide()
+    table.insert(UISpecialFrames, "DamagePerClickDebug")
+
+    local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
+    title:SetText("DamagePerClick - Debug (Ctrl+A, Ctrl+C to copy)")
+
+    local scroll = CreateFrame("ScrollFrame", nil, fr, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 14, -32)
+    scroll:SetPoint("BOTTOMRIGHT", -32, 44)
+
+    local edit = CreateFrame("EditBox", nil, scroll)
+    edit:SetMultiLine(true)
+    edit:SetAutoFocus(false)
+    edit:SetFontObject(ChatFontNormal)
+    edit:SetWidth(560)
+    edit:SetScript("OnEscapePressed", function() fr:Hide() end)
+    scroll:SetScrollChild(edit)
+    fr.edit = edit
+
+    local function Fill()
+        edit:SetText(BuildReport())
+        edit:SetCursorPosition(0)
+        edit:SetFocus()
+        edit:HighlightText()
+    end
+    fr.Fill = Fill
+
+    local refresh = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    refresh:SetSize(100, 22)
+    refresh:SetText("Refresh")
+    refresh:SetPoint("BOTTOMLEFT", 14, 12)
+    refresh:SetScript("OnClick", Fill)
+
+    local selectAll = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    selectAll:SetSize(100, 22)
+    selectAll:SetText("Select all")
+    selectAll:SetPoint("LEFT", refresh, "RIGHT", 8, 0)
+    selectAll:SetScript("OnClick", function() edit:SetFocus(); edit:HighlightText() end)
+
+    local hint = fr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("LEFT", selectAll, "RIGHT", 10, 0)
+    hint:SetText("Text is selected - press Ctrl+C and paste it to Claude")
+
+    fr:SetScript("OnShow", Fill)
+    return fr
+end
+
+local function ToggleDebugWindow()
+    debugFrame = debugFrame or BuildDebugWindow()
+    debugFrame:SetShown(not debugFrame:IsShown())
 end
 
 ---------------------------------------------------------------------------
@@ -913,6 +1065,12 @@ local function BuildSettings()
     reset:SetSize(110, 20)
     reset:SetText("Reset colours")
     reset:SetPoint("TOPLEFT", 16, y)
+    local dbg = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    dbg:SetSize(110, 20)
+    dbg:SetText("Debug window")
+    dbg:SetPoint("LEFT", reset, "RIGHT", 8, 0)
+    dbg:SetScript("OnClick", ToggleDebugWindow)
+
     reset:SetScript("OnClick", function()
         DB.colors = {}
         for _, refresh in ipairs(swatches) do refresh() end
@@ -1031,7 +1189,11 @@ f:SetScript("OnEvent", function(self, event, arg1)
         end
         return
     end
-    if event == "PLAYER_LOGIN" then CollectButtons(); HookTooltip() end
+    if event == "PLAYER_LOGIN" then
+        CollectButtons(); HookTooltip()
+        Log("Login: " .. #buttons .. " action buttons found, tooltip hook "
+            .. ((GameTooltip and GameTooltip.SetAction) and "OK" or "MISSING"))
+    end
     RequestUpdate()
 end)
 
@@ -1053,7 +1215,7 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         for _, b in ipairs(buttons) do StyleLabels(b.DPC) end
         Print("font size " .. DB.fontSize)
     elseif cmd == "debug" then
-        Debug(); return
+        ToggleDebugWindow(); return
     elseif cmd == "config" or cmd == "settings" then
         ToggleSettings(); return
     else
@@ -1063,7 +1225,7 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         print("  /dpc sp            - toggle 'tooltip already includes spell power'")
         print("  /dpc size <n>      - font size (now " .. DB.fontSize .. ")")
         print("  /dpc config        - open the settings window")
-        print("  /dpc debug         - print the math for every spell on your bars")
+        print("  /dpc debug         - open the debug window (copy/paste report)")
         return
     end
     RequestUpdate()
