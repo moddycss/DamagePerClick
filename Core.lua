@@ -1570,6 +1570,52 @@ local function BuildReport()
     end
 
     L("")
+    L("=== Frame under the mouse ===")
+    do
+        local focus
+        if GetMouseFoci then
+            local foci = GetMouseFoci()
+            focus = foci and foci[1]
+        elseif GetMouseFocus then
+            focus = GetMouseFocus()
+        end
+        if not focus then
+            L("(none)")
+        else
+            local chain, f = {}, focus
+            for _ = 1, 8 do
+                if not f then break end
+                local ok, n = pcall(f.GetName, f)
+                local okT, t = pcall(f.GetObjectType, f)
+                table.insert(chain, string.format("%s(%s)", tostring(ok and n or "?"), tostring(okT and t or "?")))
+                local okP, p = pcall(f.GetParent, f)
+                f = okP and p or nil
+            end
+            L("Chain: %s", table.concat(chain, " < "))
+            local keys = {}
+            for k, v in pairs(focus) do
+                if type(k) == "string" and type(v) ~= "function" and k ~= "0" then
+                    local shown = (issecretvalue and issecretvalue(v)) and "secret" or type(v)
+                    table.insert(keys, k .. "=" .. shown)
+                end
+            end
+            table.sort(keys)
+            L("Fields: %s", table.concat(keys, ", ", 1, math.min(#keys, 40)))
+            L("auraInstanceID readable: %s", tostring(Safe(focus.auraInstanceID)))
+        end
+    end
+    if TargetFrame then
+        local names = {}
+        for _, c in ipairs({ TargetFrame:GetChildren() }) do
+            local ok, n = pcall(c.GetName, c)
+            table.insert(names, tostring(ok and n or "?"))
+        end
+        L("TargetFrame children: %s", table.concat(names, ", "))
+    else
+        L("TargetFrame: missing")
+    end
+
+    L("")
     L("=== Cooldown Manager icons ===")
     if #cdmIcons == 0 then L("(none found)") end
     for _, icon in ipairs(cdmIcons) do
