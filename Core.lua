@@ -81,6 +81,7 @@ end
 -- were readable (before the fight) and uses those while they are hidden.
 local statCache = {}
 local ForEachTargetDebuffFrame   -- defined in the DoT section
+local lastAuraScanMethod = "none"
 local trackedDots = {}      -- DoT tracking: [auraInstanceID] = { spellID, start, duration, total }
 local usingCachedStats = false
 local function Stat(key, ...)
@@ -1471,8 +1472,8 @@ local function BuildReport()
             end)
             if not okF then frames = -1 end
         end
-        L("Target debuff timers: %s | target frame debuff icons: %d (IDs readable: %d) | DoTs tracked: %d | setting %s",
-            readable, frames, ids, n, OnOff(DB.dotRemaining))
+        L("Target debuff timers: %s | target frame aura icons: %d via %s (IDs readable: %d) | DoTs tracked: %d | setting %s",
+            readable, frames, lastAuraScanMethod, ids, n, OnOff(DB.dotRemaining))
     end
     L("Healing power: %s | Max mana: %s | Base mana regen/s: %.2f",
         tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
@@ -1672,17 +1673,42 @@ local function DotInfoForSpell(spellID)
     return { spellID = spellID, total = d.dot, duration = duration }
 end
 
+-- Finds the aura icons on Blizzard's target frame. Newer clients keep them in
+-- TargetFrame.auraPools; if that isn't there (or is empty) the target frame is
+-- searched for child frames that look like aura icons.
 ForEachTargetDebuffFrame = function(fn)
     local tf = TargetFrame
-    if not tf then return end
+    if not tf then lastAuraScanMethod = "no TargetFrame"; return end
+    local found = false
     if tf.auraPools and tf.auraPools.EnumerateActive then
-        for frame in tf.auraPools:EnumerateActive() do fn(frame) end
-    else
-        for i = 1, 40 do
-            local f = _G["TargetFrameDebuff" .. i]
-            if f then fn(f) end
+        for frame in tf.auraPools:EnumerateActive() do
+            found = true
+            fn(frame)
         end
     end
+    if found then lastAuraScanMethod = "auraPools"; return end
+    for i = 1, 40 do
+        local f = _G["TargetFrameDebuff" .. i]
+        if f then found = true; fn(f) end
+    end
+    if found then lastAuraScanMethod = "TargetFrameDebuffN"; return end
+
+    lastAuraScanMethod = "search"
+    local seen = {}
+    local function Scan(parent, depth)
+        for _, child in ipairs({ parent:GetChildren() }) do
+            if not seen[child] then
+                seen[child] = true
+                -- boolean tests are allowed even if the value is secret
+                if child.auraInstanceID or (child.Icon and child.Cooldown) then
+                    fn(child)
+                elseif depth < 4 then
+                    Scan(child, depth + 1)
+                end
+            end
+        end
+    end
+    Scan(tf, 1)
 end
 
 -- The game hides the list of changed auras in combat ("secret" tables), so the
