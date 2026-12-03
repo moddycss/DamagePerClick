@@ -1615,6 +1615,31 @@ local function BuildReport()
         L("TargetFrame: missing")
     end
 
+    -- Every visible aura-like icon anywhere in the UI, with where it sits
+    if EnumerateFrames then
+        local listed, frame = 0, EnumerateFrames()
+        L("Visible aura icons in the whole UI:")
+        while frame and listed < 15 do
+            local ok, shown = pcall(frame.IsVisible, frame)
+            if ok and shown and not frame.DPC and not frame.action and (frame.auraInstanceID or (frame.Icon and frame.Cooldown)
+                                  or (frame.icon and frame.cooldown)) then
+                local chain, f = {}, frame
+                for _ = 1, 5 do
+                    if not f then break end
+                    local okN, n = pcall(f.GetName, f)
+                    table.insert(chain, tostring(okN and n or "?"))
+                    local okP, p = pcall(f.GetParent, f)
+                    f = okP and p or nil
+                end
+                L("  %s | auraInstanceID %s", table.concat(chain, " < "),
+                    frame.auraInstanceID and (Safe(frame.auraInstanceID) and "readable" or "hidden") or "none")
+                listed = listed + 1
+            end
+            frame = EnumerateFrames(frame)
+        end
+        if listed == 0 then L("  (none found)") end
+    end
+
     L("")
     L("=== Cooldown Manager icons ===")
     if #cdmIcons == 0 then L("(none found)") end
@@ -2256,7 +2281,17 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         for _, b in ipairs(buttons) do StyleLabels(b.DPC) end
         Print("font size " .. DB.fontSize)
     elseif cmd == "debug" then
-        ToggleDebugWindow(); return
+        local delay = tonumber(arg)
+        if delay and delay > 0 then
+            Print("debug report in " .. delay .. " sec - hover the icon now")
+            C_Timer.After(delay, function()
+                if debugFrame and debugFrame:IsShown() then debugFrame:Hide() end
+                ToggleDebugWindow()
+            end)
+        else
+            ToggleDebugWindow()
+        end
+        return
     elseif cmd == "config" or cmd == "settings" then
         ToggleSettings(); return
     else
@@ -2267,6 +2302,7 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         print("  /dpc size <n>      - font size (now " .. DB.fontSize .. ")")
         print("  /dpc config        - open the settings window")
         print("  /dpc debug         - open the debug window (copy/paste report)")
+        print("  /dpc debug 5       - same, after 5 seconds (time to hover an icon)")
         return
     end
     RequestUpdate()
