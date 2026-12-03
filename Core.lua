@@ -17,6 +17,7 @@ local DEFAULTS = {
     fontSize          = 11,
     cdm               = true,   -- also show numbers on Cooldown Manager icons
     showKill          = true,   -- skull on the button if the next cast kills the target
+    dotRemaining      = true,   -- damage left on your DoTs, shown on the target frame debuffs
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
     -- which numbers are shown on the action buttons
     bar = {
@@ -79,6 +80,7 @@ end
 -- from addons during combat in Forever. Stat() remembers the last values that
 -- were readable (before the fight) and uses those while they are hidden.
 local statCache = {}
+local trackedDots = {}      -- DoT tracking: [auraInstanceID] = { spellID, start, duration, total }
 local usingCachedStats = false
 local function Stat(key, ...)
     local n = select("#", ...)
@@ -1448,6 +1450,19 @@ local function BuildReport()
     table.sort(sp)
     L("Spell power: %s", table.concat(sp, ", "))
     L("Values remembered from before combat: %s", next(statCache) and "yes" or "none yet")
+    do
+        local readable = "no debuffs"
+        if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex and Safe(UnitExists("target")) then
+            local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "target", 1, "HARMFUL")
+            if ok and aura then
+                readable = (issecretvalue and issecretvalue(aura.expirationTime)) and "hidden" or "readable"
+            end
+        end
+        local n = 0
+        for _ in pairs(trackedDots) do n = n + 1 end
+        L("Target debuff timers: %s | DoTs tracked by the addon: %d | setting %s",
+            readable, n, OnOff(DB.dotRemaining))
+    end
     L("Healing power: %s | Max mana: %s | Base mana regen/s: %.2f",
         tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
 
@@ -1627,6 +1642,139 @@ local function ToggleDebugWindow()
 end
 
 ---------------------------------------------------------------------------
+-- Damage left on your DoTs, written on the target frame's debuff icons.
+--
+-- If the game lets us read the debuff (open world, out of restrictions) we use
+-- its real timer. In combat Forever may hide debuff details, so we also track
+-- our own DoT casts: when you cast a DoT, the next debuff that appears on the
+-- target is linked to that cast (only its auraInstanceID is needed, which is
+-- never hidden), and the remaining damage is worked out from the cast time.
+---------------------------------------------------------------------------
+local pendingDot            -- last DoT cast, waiting for its debuff to appear
+local dotTicker
+
+local function DotInfoForSpell(spellID)
+    local _, _, d = CalculateSpell(spellID, false)
+    if not d or not d.parsed or (d.dot or 0) <= 0 then return nil end
+    local duration = d.parsed.duration or 0
+    if duration <= 0 or IsChanneled(spellID) then return nil end
+    return { spellID = spellID, total = d.dot, duration = duration }
+end
+
+local function OnPlayerCast(spellID)
+    spellID = Safe(spellID)
+    if not spellID or not DB.dotRemaining then return end
+    local info = DotInfoForSpell(spellID)
+    if not info then return end
+    info.start = GetTime()
+    -- recast on a debuff we already track: refresh it (same aura, new timer)
+    for id, t in pairs(trackedDots) do
+        if t.spellID == spellID then
+            t.start, t.total, t.duration = info.start, info.total, info.duration
+            info.refreshed = true
+        end
+    end
+    pendingDot = info
+end
+
+local function OnTargetAura(updateInfo)
+    if type(updateInfo) ~= "table" then return end
+    if updateInfo.removedAuraInstanceIDs then
+        for _, id in ipairs(updateInfo.removedAuraInstanceIDs) do
+            id = Safe(id)
+            if id then trackedDots[id] = nil end
+        end
+    end
+    if pendingDot and GetTime() - pendingDot.start < 1.5 and updateInfo.addedAuras then
+        for _, aura in ipairs(updateInfo.addedAuras) do
+            local id = Safe(aura.auraInstanceID)
+            local sid = Safe(aura.spellId)
+            local mine = Safe(aura.isFromPlayerOrPlayerPet)
+            -- readable: must be our spell; hidden: take the first new debuff
+            if id and (sid == nil or sid == pendingDot.spellID) and mine ~= false then
+                trackedDots[id] = pendingDot
+                pendingDot = nil
+                break
+            end
+        end
+    end
+end
+
+-- Remaining damage for one target-frame debuff button (nil = show nothing)
+local function RemainingFor(auraInstanceID)
+    local id = Safe(auraInstanceID)
+    if not id then return nil end
+    -- 1) real aura data, if the game lets us read it
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID then
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByAuraInstanceID, "target", id)
+        if ok and aura then
+            local sid, exp, dur = Safe(aura.spellId), Safe(aura.expirationTime), Safe(aura.duration)
+            local mine = Safe(aura.isFromPlayerOrPlayerPet)
+            if sid and exp and dur and dur > 0 and mine then
+                local info = DotInfoForSpell(sid)
+                if info then
+                    return info.total * math.max(0, exp - GetTime()) / dur
+                end
+                return nil
+            end
+        end
+    end
+    -- 2) our own tracking
+    local t = trackedDots[id]
+    if t then
+        local left = t.duration - (GetTime() - t.start)
+        if left <= 0 then trackedDots[id] = nil; return nil end
+        return t.total * left / t.duration
+    end
+    return nil
+end
+
+local function ForEachTargetDebuffFrame(fn)
+    local tf = TargetFrame
+    if not tf then return end
+    if tf.auraPools and tf.auraPools.EnumerateActive then
+        for frame in tf.auraPools:EnumerateActive() do fn(frame) end
+    else
+        for i = 1, 40 do
+            local f = _G["TargetFrameDebuff" .. i]
+            if f then fn(f) end
+        end
+    end
+end
+
+local function RefreshDotTexts()
+    ForEachTargetDebuffFrame(function(frame)
+        if not frame.DPCDot then
+            frame.DPCDot = frame:CreateFontString(nil, "OVERLAY")
+            local font = NumberFontNormal and NumberFontNormal:GetFont() or STANDARD_TEXT_FONT
+            frame.DPCDot:SetFont(font, 9, "OUTLINE")
+            frame.DPCDot:SetPoint("CENTER", frame, "CENTER", 0, 0)
+        end
+        local value = DB.dotRemaining and frame:IsShown() and RemainingFor(frame.auraInstanceID)
+        if value and value >= 0.5 then
+            local c = GetColor(METRICS[2])       -- same colour as "Total damage"
+            frame.DPCDot:SetTextColor(c[1], c[2], c[3])
+            frame.DPCDot:SetText(Round(value))
+            frame.DPCDot:Show()
+        else
+            frame.DPCDot:Hide()
+        end
+    end)
+end
+
+local function SafeRefreshDotTexts()
+    local ok, err = pcall(RefreshDotTexts)
+    if not ok then Log("DoT text error: " .. tostring(err)) end
+end
+
+local function SetupDotTexts()
+    if TargetFrame and type(TargetFrame.UpdateAuras) == "function" then
+        hooksecurefunc(TargetFrame, "UpdateAuras", SafeRefreshDotTexts)
+    end
+    dotTicker = dotTicker or C_Timer.NewTicker(0.25, SafeRefreshDotTexts)
+end
+
+---------------------------------------------------------------------------
 -- Settings window (opened from the addon compartment by the minimap)
 ---------------------------------------------------------------------------
 local settingsFrame
@@ -1734,6 +1882,9 @@ local function BuildSettings()
     y = y - 24
     Text(16, y - 5, "Skull if next cast kills the target")
     RootCheck("showKill", COL_BUTTON, y)
+    y = y - 24
+    Text(16, y - 5, "Damage left on your DoTs (target frame)")
+    RootCheck("dotRemaining", COL_BUTTON, y)
     y = y - 28
 
     -- One row per number
@@ -1909,11 +2060,23 @@ end
 local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
 local OnEvent
-f:SetScript("OnEvent", function(self, event, arg1, arg2)
-    local ok, err = pcall(OnEvent, self, event, arg1, arg2)
+f:SetScript("OnEvent", function(self, event, ...)
+    local ok, err = pcall(OnEvent, self, event, ...)
     if not ok then Log("Event " .. tostring(event) .. " error: " .. tostring(err)) end
 end)
-OnEvent = function(self, event, arg1, arg2)
+OnEvent = function(self, event, arg1, arg2, arg3)
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if arg1 == "player" then OnPlayerCast(arg3) end
+        return
+    end
+    if event == "UNIT_AURA" and arg1 == "target" then
+        OnTargetAura(arg2)
+        SafeRefreshDotTexts()
+    end
+    if event == "PLAYER_TARGET_CHANGED" then
+        pendingDot = nil
+        SafeRefreshDotTexts()
+    end
     if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" then
         if arg2 ~= "COMBO_POINTS" and arg2 ~= "RAGE" then return end  -- ignore energy/mana ticks
     end
@@ -1952,7 +2115,7 @@ OnEvent = function(self, event, arg1, arg2)
         for _, ev in ipairs({ "UNIT_AURA", "UNIT_MAXPOWER", "UNIT_STATS", "UNIT_POWER_FREQUENT",
                               "UNIT_ATTACK_SPEED", "UNIT_DAMAGE", "UNIT_RANGEDDAMAGE",
                               "UNIT_ATTACK_POWER", "UNIT_RANGED_ATTACK_POWER", "UNIT_MAXHEALTH",
-                              "UNIT_HEALTH" }) do
+                              "UNIT_HEALTH", "UNIT_SPELLCAST_SUCCEEDED" }) do
             if ev == "UNIT_AURA" or ev == "UNIT_HEALTH" then
                 pcall(self.RegisterUnitEvent, self, ev, "player", "target")   -- target: armor debuffs
             else
@@ -1965,7 +2128,7 @@ OnEvent = function(self, event, arg1, arg2)
         wipe(channelCache); wipe(kindCache)
     end
     if event == "PLAYER_LOGIN" then
-        CollectButtons(); HookTooltip()
+        CollectButtons(); HookTooltip(); SetupDotTexts()
         Log("Login: " .. #buttons .. " action buttons found, tooltip hook "
             .. ((GameTooltip and GameTooltip.SetAction) and "OK" or "MISSING")
             .. ", CDM tooltip via " .. (usePostCall and "TooltipDataProcessor" or "OnEnter"))
