@@ -1627,6 +1627,7 @@ local function BuildReport()
             L("Visible aura icons in the whole UI:")
             while frame and listed < 15 do
                 local ok, shown = pcall(frame.IsVisible, frame)
+                shown = Safe(shown)          -- visibility itself can be secret
                 local okLook, looksLikeAura = pcall(function()
                     return not frame.DPC and not frame.action and (frame.auraInstanceID
                         or (frame.Icon and frame.Cooldown) or (frame.icon and frame.cooldown)) and true or false
