@@ -1138,6 +1138,11 @@ local function CreateOverlay(button)
     ov.dotText = ov:CreateFontString(nil, "OVERLAY")
     ov.dotText:SetPoint("BOTTOM", ov, "TOP", 0, 1)
     ov.dotText:Hide()
+    -- 1 px white bar under it: time until the next tick (shrinks to 0 at the tick)
+    ov.dotBar = ov:CreateTexture(nil, "OVERLAY")
+    ov.dotBar:SetColorTexture(1, 1, 1, 1)
+    if PixelUtil and PixelUtil.SetHeight then PixelUtil.SetHeight(ov.dotBar, 1) else ov.dotBar:SetHeight(1) end
+    ov.dotBar:Hide()
     StyleLabels(ov)            -- give the new text a font too (it was created after the first styling)
 
     button.DPC = ov
@@ -1857,30 +1862,50 @@ local function DotLeft(name)
     local done = math.floor(elapsed / t.interval)
     local left = t.total * (ticks - done) / ticks
     if left < 0.5 then return nil end
-    return left
+    local untilTick = t.interval - (elapsed - done * t.interval)
+    return left, untilTick / t.interval
 end
 
-local function ShowDot(fs, value)
+local function ShowDot(ov, value, frac)
+    local fs, bar = ov.dotText, ov.dotBar
     if value then
         fs:SetTextColor(DOT_RED[1], DOT_RED[2], DOT_RED[3])
         fs:SetText(Round(value))
         fs:Show()
+        if bar and frac then
+            local full = DB.fontSize * 1.8           -- about three digits wide
+            bar:ClearAllPoints()
+            bar:SetPoint("TOPLEFT", fs, "BOTTOM", -full / 2, -1)
+            bar:SetWidth(math.max(0.01, full * frac))
+            bar:Show()
+        elseif bar then
+            bar:Hide()
+        end
     else
         fs:Hide()
+        if bar then bar:Hide() end
     end
 end
 
+local dotsWereShown = false
 local function RefreshDotTexts()
-    -- above buttons and Cooldown Manager icons
+    -- nothing running and nothing on screen: skip the work
+    if not next(dotsByName) and not dotsWereShown then return end
+    local anyShown = false
     local function UpdateOne(btn)
         local ov = btn.DPC
         if ov and ov.dotText then
-            local shown = DB.enabled and DB.dotAboveIcons and btn:IsShown()
-            ShowDot(ov.dotText, shown and DotLeft(ov.dotName) or nil)
+            local left, frac
+            if DB.enabled and DB.dotAboveIcons and btn:IsShown() then
+                left, frac = DotLeft(ov.dotName)
+            end
+            if left then anyShown = true end
+            ShowDot(ov, left, frac)
         end
     end
     for _, b in ipairs(buttons) do UpdateOne(b) end
     for _, icon in ipairs(cdmIcons) do UpdateOne(icon) end
+    dotsWereShown = anyShown
 end
 
 
@@ -1897,7 +1922,7 @@ local function SafeRefreshDotTexts()
 end
 
 local function SetupDotTexts()
-    dotTicker = dotTicker or C_Timer.NewTicker(0.25, SafeRefreshDotTexts)
+    dotTicker = dotTicker or C_Timer.NewTicker(0.05, SafeRefreshDotTexts)
 end
 
 -- Kept for the debug report: tries to find aura icons on the target frame
