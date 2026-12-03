@@ -19,7 +19,6 @@ local DEFAULTS = {
     cdm               = true,   -- also show numbers on Cooldown Manager icons
     showKill          = true,   -- skull on the button if the next cast kills the target
     dotAboveIcons     = true,   -- damage left on your DoT, above its button / Cooldown Manager icon
-    dotUnderTarget    = true,   -- damage left on your DoTs, under the target frame's debuff row
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
     pos               = {},     -- custom spot on the button per number: [key] = "TOPLEFT" ...
     -- which numbers are shown on the action buttons
@@ -1797,18 +1796,17 @@ end
 -- Damage left on your DoTs (red number).
 --
 -- Forever's target frame debuff icons are protected: addons can't find or write
--- on them in combat. So the addon tracks your own DoT casts itself and shows
--- the damage left in two places it may draw on:
---   * just above the spell's action button / Cooldown Manager icon
---   * under the target frame, where your debuff icons sit
--- The number drops once per tick (every 3 sec for most DoTs), like the real
+-- on them in combat, nor even see where they are. So the addon tracks your own
+-- DoT casts itself and shows the damage left just above the spell's action
+-- button / Cooldown Manager icon. (A number under the target frame was left
+-- out: without seeing the icons it can't be guaranteed to sit under the right
+-- one.) The number drops once per tick (every 3 sec for most DoTs), like the real
 -- damage, instead of counting down smoothly.
 ---------------------------------------------------------------------------
 local DOT_RED = { 1, 0.25, 0.25 }
 local DOT_TICK = { ["rupture"] = 2, ["insect swarm"] = 2 }   -- everything else: 3 sec
-local dotOrder = {}          -- spell names in cast order (for the target frame row)
 local targetSerial = 0       -- goes up every time you change target
-local dotTicker, targetDotFrame
+local dotTicker
 
 local function DotInfoForSpell(spellID)
     local _, _, d = CalculateSpell(spellID, false)
@@ -1830,7 +1828,6 @@ local function OnPlayerCast(spellID)
     info.interval = DOT_TICK[name] or 3
     info.guid = Safe(UnitGUID("target"))
     info.serial = targetSerial
-    if not dotsByName[name] then table.insert(dotOrder, name) end
     dotsByName[name] = info
 end
 
@@ -1845,7 +1842,6 @@ local function DotLeft(name)
     local elapsed = GetTime() - t.start
     if elapsed >= t.duration then
         dotsByName[name] = nil
-        for k, n in ipairs(dotOrder) do if n == name then table.remove(dotOrder, k); break end end
         return nil
     end
     -- is it the same target? (GUID if the game shows it, otherwise "not switched since")
@@ -1873,11 +1869,6 @@ local function ShowDot(fs, value)
     end
 end
 
--- Where the target frame puts its debuff icons: first icon's top-left is 5 px
--- right and 32 px up from the frame's bottom-left, your own debuffs are 21 px
--- with ~3 px between them. The numbers go just below those icons.
-local TARGET_AURA_X, TARGET_AURA_Y, TARGET_AURA_SIZE, TARGET_AURA_GAP = 5, 32, 21, 3
-
 local function RefreshDotTexts()
     -- above buttons and Cooldown Manager icons
     local function UpdateOne(btn)
@@ -1889,29 +1880,8 @@ local function RefreshDotTexts()
     end
     for _, b in ipairs(buttons) do UpdateOne(b) end
     for _, icon in ipairs(cdmIcons) do UpdateOne(icon) end
-
-    -- under the target frame
-    if not targetDotFrame then return end
-    local slot = 0
-    local tfShown = TargetFrame and Safe(TargetFrame:IsShown())
-    for idx, fs in ipairs(targetDotFrame.texts) do fs:Hide() end
-    if DB.dotUnderTarget and tfShown then
-        for _, name in ipairs(dotOrder) do
-            local left = DotLeft(name)
-            if left then
-                slot = slot + 1
-                local fs = targetDotFrame.texts[slot]
-                if fs then
-                    fs:ClearAllPoints()
-                    fs:SetPoint("TOP", TargetFrame, "BOTTOMLEFT",
-                        TARGET_AURA_X + TARGET_AURA_SIZE / 2 + (slot - 1) * (TARGET_AURA_SIZE + TARGET_AURA_GAP),
-                        TARGET_AURA_Y - TARGET_AURA_SIZE - 1)
-                    ShowDot(fs, left)
-                end
-            end
-        end
-    end
 end
+
 
 local function SafeRefreshDotTexts()
     local ok, err = pcall(RefreshDotTexts)
@@ -1919,20 +1889,6 @@ local function SafeRefreshDotTexts()
 end
 
 local function SetupDotTexts()
-    if TargetFrame and not targetDotFrame then
-        targetDotFrame = CreateFrame("Frame", nil, UIParent)
-        targetDotFrame:SetFrameStrata("HIGH")
-        targetDotFrame:SetAllPoints(UIParent)
-        targetDotFrame:EnableMouse(false)
-        targetDotFrame.texts = {}
-        local font = NumberFontNormal and NumberFontNormal:GetFont() or STANDARD_TEXT_FONT
-        for k = 1, 6 do
-            local fs = targetDotFrame:CreateFontString(nil, "OVERLAY")
-            fs:SetFont(font, 11, "THICKOUTLINE")
-            fs:Hide()
-            targetDotFrame.texts[k] = fs
-        end
-    end
     dotTicker = dotTicker or C_Timer.NewTicker(0.25, SafeRefreshDotTexts)
 end
 
@@ -2066,9 +2022,7 @@ local function BuildSettings()
     y = y - 24
     Text(16, y - 5, "DoT damage left: above the spell icon")
     RootCheck("dotAboveIcons", COL_BUTTON, y)
-    y = y - 24
-    Text(16, y - 5, "DoT damage left: under the target frame")
-    RootCheck("dotUnderTarget", COL_BUTTON, y)
+
     y = y - 28
 
     -- One row per number
