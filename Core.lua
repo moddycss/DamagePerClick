@@ -1138,6 +1138,7 @@ local function CreateOverlay(button)
     ov.dotText = ov:CreateFontString(nil, "OVERLAY")
     ov.dotText:SetPoint("BOTTOM", ov, "TOP", 0, 1)
     ov.dotText:Hide()
+    StyleLabels(ov)            -- give the new text a font too (it was created after the first styling)
 
     button.DPC = ov
     return ov
@@ -1883,9 +1884,16 @@ local function RefreshDotTexts()
 end
 
 
+local dotErrorsLogged = {}
 local function SafeRefreshDotTexts()
     local ok, err = pcall(RefreshDotTexts)
-    if not ok then Log("DoT text error: " .. tostring(err)) end
+    if not ok then
+        local key = tostring(err)
+        if not dotErrorsLogged[key] then           -- log each distinct error once
+            dotErrorsLogged[key] = true
+            Log("DoT text error: " .. key)
+        end
+    end
 end
 
 local function SetupDotTexts()
