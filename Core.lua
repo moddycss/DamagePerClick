@@ -1465,8 +1465,11 @@ local function BuildReport()
         tostring(issecretvalue and issecretvalue((UnitDamage("player"))) or false))
     usingCachedStats = false
     if Safe(UnitExists("target")) then
-        L("Target: %s level %s, attackable %s", tostring(Safe(UnitName("target"))),
-            tostring(Safe(UnitLevel("target"))), tostring(Safe(UnitCanAttack("player", "target"))))
+        L("Target: %s level %s, attackable %s | mob ID (GUID) %s - DoTs %s remembered when swapping target",
+            tostring(Safe(UnitName("target"))),
+            tostring(Safe(UnitLevel("target"))), tostring(Safe(UnitCanAttack("player", "target"))),
+            Safe(UnitGUID("target")) and "readable" or "hidden",
+            Safe(UnitGUID("target")) and "ARE" or "are NOT")
         local rawHP, rawMax = UnitHealth("target"), UnitHealthMax("target")
         local hp, maxHP = Safe(rawHP), Safe(rawMax)
         L("Target health: %s / %s (secret: %s) | in combat: you %s, target %s | dead %s | tapped by others %s",
@@ -1834,7 +1837,10 @@ local function OnPlayerCast(spellID)
     info.interval = DOT_TICK[name] or 3
     info.guid = Safe(UnitGUID("target"))
     info.serial = targetSerial
-    dotsByName[name] = info
+    -- One entry per spell per mob, so swapping back to a mob finds its DoT again.
+    -- If the game hides which mob it is, only "the current target" can be tracked.
+    local key = info.guid and (name .. "@" .. info.guid) or (name .. "@?")
+    dotsByName[key] = info
 end
 
 local function OnTargetChanged()
@@ -1842,22 +1848,28 @@ local function OnTargetChanged()
 end
 
 -- Damage left right now, in whole ticks; nil if not running on this target
+-- Damage left on <spell name> on the current target, in whole ticks, plus how
+-- far the next tick is (1 = just ticked, 0 = ticking now); nil if not running
 local function DotLeft(name)
-    local t = name and dotsByName[name]
-    if not t then return nil end
-    local elapsed = GetTime() - t.start
-    if elapsed >= t.duration then
-        dotsByName[name] = nil
-        return nil
-    end
-    -- is it the same target? (GUID if the game shows it, otherwise "not switched since")
+    if not name then return nil end
     if not Safe(UnitExists("target")) or Safe(UnitIsDead("target")) then return nil end
-    local guid = Safe(UnitGUID("target"))
-    if t.guid and guid then
-        if t.guid ~= guid then return nil end
-    elseif t.serial ~= targetSerial then
-        return nil
+    local now = GetTime()
+    -- forget DoTs that have run out (on any mob)
+    for key, t in pairs(dotsByName) do
+        if now - t.start >= t.duration then dotsByName[key] = nil end
     end
+    local guid = Safe(UnitGUID("target"))
+    local t
+    if guid then
+        t = dotsByName[name .. "@" .. guid]
+    end
+    if not t then
+        -- cast while the mob couldn't be identified: only valid until you swap target
+        local u = dotsByName[name .. "@?"]
+        if u and u.serial == targetSerial then t = u end
+    end
+    if not t then return nil end
+    local elapsed = now - t.start
     local ticks = math.max(1, Round(t.duration / t.interval))
     local done = math.floor(elapsed / t.interval)
     local left = t.total * (ticks - done) / ticks
