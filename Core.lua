@@ -19,6 +19,7 @@ local DEFAULTS = {
     showKill          = true,   -- skull on the button if the next cast kills the target
     dotRemaining      = true,   -- damage left on your DoTs, shown on the target frame debuffs
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
+    pos               = {},     -- custom spot on the button per number: [key] = "TOPLEFT" ...
     -- which numbers are shown on the action buttons
     bar = {
         dmgInstant = true,  dmgTotal = true,  dps = false, dmgPerRes = false, spBonus = false,
@@ -956,18 +957,31 @@ local GREEN, LIGHTGREEN, BLUE = { 0.2, 1, 0.2 }, { 0.7, 1, 0.7 }, { 0.25, 0.6, 1
 local GREY = { 0.6, 0.6, 0.6 }
 
 local METRICS = {
-    { key = "dmgInstant",  label = "Instant damage",            color = WHITE,      anchor = "CENTER" },
+    { key = "dmgInstant",  label = "Instant damage",            color = WHITE,      anchor = "TOP" },
     { key = "dmgTotal",    label = "Total damage",              color = GOLD,       anchor = "BOTTOMLEFT" },
     { key = "dps",         label = "DPS",                       color = GOLD,       anchor = "TOPLEFT" },
     { key = "dmgPerRes",   label = "Damage per Mana/Rage/Energy", color = GOLD,     anchor = "BOTTOMRIGHT" },
     { key = "spBonus",     label = "Bonus from spell power",    color = LIGHTGOLD,  anchor = "TOPLEFT" },
-    { key = "healInstant", label = "Instant healing",           color = LIGHTGREEN, anchor = "CENTER" },
+    { key = "healInstant", label = "Instant healing",           color = LIGHTGREEN, anchor = "TOP" },
     { key = "healTotal",   label = "Total healing",             color = GREEN,      anchor = "BOTTOMLEFT" },
     { key = "hps",         label = "HPS",                       color = GREEN,      anchor = "TOPLEFT" },
     { key = "healPerRes",  label = "Healing per Mana/Rage/Energy", color = GREEN,   anchor = "BOTTOMRIGHT" },
     { key = "hpBonus",     label = "Bonus from healing power",  color = LIGHTGREEN, anchor = "TOPLEFT" },
-    { key = "mana",        label = "Mana gained",               color = BLUE,       anchor = "CENTER" },
+    { key = "mana",        label = "Mana gained",               color = BLUE,       anchor = "TOP" },
 }
+
+-- Spots on a button, in the order the settings button cycles through them
+local SPOTS = { "TOPLEFT", "TOP", "TOPRIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOMLEFT", "BOTTOM", "BOTTOMRIGHT" }
+local SPOT_LABELS = {
+    TOPLEFT = "Top L", TOP = "Top", TOPRIGHT = "Top R", LEFT = "Left", CENTER = "Middle",
+    RIGHT = "Right", BOTTOMLEFT = "Bot L", BOTTOM = "Bottom", BOTTOMRIGHT = "Bot R",
+}
+
+local function GetAnchor(m)
+    local a = DB.pos and DB.pos[m.key]
+    if a and SPOT_LABELS[a] then return a end
+    return m.anchor
+end
 
 -- Current colour of a number (custom or default)
 local function GetColor(m)
@@ -1151,8 +1165,9 @@ local function LayoutButton(ov, v)
     local stacks, order = {}, {}
     for _, m in ipairs(METRICS) do
         if DB.bar[m.key] and v[m.key] then
-            if not stacks[m.anchor] then stacks[m.anchor] = {}; table.insert(order, m.anchor) end
-            table.insert(stacks[m.anchor], m)
+            local a = GetAnchor(m)
+            if not stacks[a] then stacks[a] = {}; table.insert(order, a) end
+            table.insert(stacks[a], m)
         end
     end
 
@@ -1162,7 +1177,7 @@ local function LayoutButton(ov, v)
         local n = #list
         for idx, m in ipairs(list) do
             local y
-            if anchor == "CENTER" then
+            if anchor == "CENTER" or anchor == "LEFT" or anchor == "RIGHT" then
                 y = ((n + 1) / 2 - idx) * lh          -- centred block, first on top
             elseif anchor:find("^TOP") then
                 y = -2 - (idx - 1) * lh               -- grows downwards
@@ -1972,7 +1987,7 @@ end
 
 local function BuildSettings()
     local fr = CreateFrame("Frame", "DamagePerClickSettings", UIParent, "BasicFrameTemplateWithInset")
-    fr:SetWidth(430)
+    fr:SetWidth(500)
     fr:SetPoint("CENTER")
     fr:SetFrameStrata("DIALOG")
     fr:SetMovable(true)
@@ -1988,7 +2003,7 @@ local function BuildSettings()
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
     title:SetText("DamagePerClick")
 
-    local COL_BUTTON, COL_TIP, COL_COLOR = 252, 312, 376   -- x of the columns
+    local COL_BUTTON, COL_TIP, COL_COLOR, COL_SPOT = 252, 312, 376, 420   -- x of the columns
     local swatches = {}
     local y = -34
     local checks = {}
@@ -2034,6 +2049,7 @@ local function BuildSettings()
     Text(COL_BUTTON - 6, y, "Button", "GameFontNormal")
     Text(COL_TIP - 6, y, "Tooltip", "GameFontNormal")
     Text(COL_COLOR - 8, y, "Colour", "GameFontNormal")
+    Text(COL_SPOT + 6, y, "Spot", "GameFontNormal")
     y = y - 20
 
     -- Master switches
@@ -2090,6 +2106,33 @@ local function BuildSettings()
         Refresh()
         table.insert(swatches, Refresh)
 
+        -- spot on the button: click to cycle (right-click goes back)
+        local spot = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+        spot:SetSize(62, 20)
+        spot:SetPoint("TOPLEFT", COL_SPOT, y - 2)
+        spot:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        local function RefreshSpot() spot:SetText(SPOT_LABELS[GetAnchor(m)]) end
+        spot:SetScript("OnClick", function(_, mouse)
+            local cur = GetAnchor(m)
+            local idx = 1
+            for i, a in ipairs(SPOTS) do if a == cur then idx = i end end
+            idx = (mouse == "RightButton") and (idx - 2) % #SPOTS + 1 or idx % #SPOTS + 1
+            DB.pos[m.key] = SPOTS[idx]
+            RefreshSpot()
+            RequestUpdate()
+        end)
+        spot:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText("Spot on the button")
+            GameTooltip:AddLine("Left-click: next spot. Right-click: previous spot.", 1, 1, 1, true)
+            GameTooltip:AddLine("Middle is where Blizzard shows cooldown timers, top right the key binding "
+                .. "and bottom right item counts.", 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        spot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        RefreshSpot()
+        table.insert(swatches, RefreshSpot)
+
         Check("bar", m.key, COL_BUTTON, y)
         Check("tip", m.key, COL_TIP, y)
         y = y - 24
@@ -2117,8 +2160,8 @@ local function BuildSettings()
     -- Calculation options
     -- Reset colours
     local reset = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
-    reset:SetSize(110, 20)
-    reset:SetText("Reset colours")
+    reset:SetSize(150, 20)
+    reset:SetText("Reset colours & spots")
     reset:SetPoint("TOPLEFT", 16, y)
     local dbg = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
     dbg:SetSize(110, 20)
@@ -2128,6 +2171,7 @@ local function BuildSettings()
 
     reset:SetScript("OnClick", function()
         DB.colors = {}
+        DB.pos = {}
         for _, refresh in ipairs(swatches) do refresh() end
         RequestUpdate()
     end)
