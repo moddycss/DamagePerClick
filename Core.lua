@@ -2378,7 +2378,9 @@ SLASH_DAMAGEPERCLICK1 = "/dpc"
 SLASH_DAMAGEPERCLICK2 = "/damageperclick"
 SlashCmdList.DAMAGEPERCLICK = function(msg)
     local cmd, arg = (msg or ""):lower():match("^(%S*)%s*(.-)$")
-    if cmd == "on" or cmd == "off" then
+    if cmd == "" then                       -- plain /dpc opens the settings
+        ToggleSettings(); return
+    elseif cmd == "on" or cmd == "off" then
         DB.enabled = (cmd == "on")
         Print("labels " .. (DB.enabled and "shown" or "hidden"))
     elseif cmd == "resist" then
@@ -2411,7 +2413,8 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         print("  /dpc resist        - toggle target level resistance")
         print("  /dpc sp            - toggle 'tooltip already includes spell power'")
         print("  /dpc size <n>      - font size (now " .. DB.fontSize .. ")")
-        print("  /dpc config        - open the settings window")
+        print("  /dpc               - open the settings window")
+        print("  /dpc help          - this list")
         print("  /dpc debug         - open the debug window (copy/paste report)")
         print("  /dpc debug 5       - same, after 5 seconds (time to hover an icon)")
         return
