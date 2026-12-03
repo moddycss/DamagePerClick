@@ -80,6 +80,7 @@ end
 -- from addons during combat in Forever. Stat() remembers the last values that
 -- were readable (before the fight) and uses those while they are hidden.
 local statCache = {}
+local ForEachTargetDebuffFrame   -- defined in the DoT section
 local trackedDots = {}      -- DoT tracking: [auraInstanceID] = { spellID, start, duration, total }
 local usingCachedStats = false
 local function Stat(key, ...)
@@ -1460,8 +1461,18 @@ local function BuildReport()
         end
         local n = 0
         for _ in pairs(trackedDots) do n = n + 1 end
-        L("Target debuff timers: %s | DoTs tracked by the addon: %d | setting %s",
-            readable, n, OnOff(DB.dotRemaining))
+        local frames, ids = 0, 0
+        if TargetFrame then
+            local okF = pcall(ForEachTargetDebuffFrame, function(fr)
+                if fr:IsShown() then
+                    frames = frames + 1
+                    if Safe(fr.auraInstanceID) then ids = ids + 1 end
+                end
+            end)
+            if not okF then frames = -1 end
+        end
+        L("Target debuff timers: %s | target frame debuff icons: %d (IDs readable: %d) | DoTs tracked: %d | setting %s",
+            readable, frames, ids, n, OnOff(DB.dotRemaining))
     end
     L("Healing power: %s | Max mana: %s | Base mana regen/s: %.2f",
         tostring(GetHealingPower()), tostring(MaxMana()), BaseManaRegen())
@@ -1661,41 +1672,72 @@ local function DotInfoForSpell(spellID)
     return { spellID = spellID, total = d.dot, duration = duration }
 end
 
+ForEachTargetDebuffFrame = function(fn)
+    local tf = TargetFrame
+    if not tf then return end
+    if tf.auraPools and tf.auraPools.EnumerateActive then
+        for frame in tf.auraPools:EnumerateActive() do fn(frame) end
+    else
+        for i = 1, 40 do
+            local f = _G["TargetFrameDebuff" .. i]
+            if f then fn(f) end
+        end
+    end
+end
+
+-- The game hides the list of changed auras in combat ("secret" tables), so the
+-- new debuff is found by looking at the target frame itself: whatever icon
+-- appears there shortly after your DoT cast, and wasn't there before, is yours.
+local function SnapshotTargetDebuffIDs()
+    local seen = {}
+    ForEachTargetDebuffFrame(function(frame)
+        local id = frame:IsShown() and Safe(frame.auraInstanceID)
+        if id then seen[id] = true end
+    end)
+    return seen
+end
+
 local function OnPlayerCast(spellID)
     spellID = Safe(spellID)
     if not spellID or not DB.dotRemaining then return end
     local info = DotInfoForSpell(spellID)
     if not info then return end
     info.start = GetTime()
-    -- recast on a debuff we already track: refresh it (same aura, new timer)
-    for id, t in pairs(trackedDots) do
+    -- recast on a debuff we already track: refresh it (same icon, new timer)
+    local refreshed = false
+    for _, t in pairs(trackedDots) do
         if t.spellID == spellID then
             t.start, t.total, t.duration = info.start, info.total, info.duration
-            info.refreshed = true
+            refreshed = true
         end
     end
+    if refreshed then pendingDot = nil; return end
+    info.before = SnapshotTargetDebuffIDs()
     pendingDot = info
 end
 
+-- Links a pending DoT cast to the debuff icon that appeared after it
+local function MatchPendingDot()
+    if not pendingDot then return end
+    if GetTime() - pendingDot.start > 2 then pendingDot = nil; return end
+    ForEachTargetDebuffFrame(function(frame)
+        if not pendingDot or not frame:IsShown() then return end
+        local id = Safe(frame.auraInstanceID)
+        if id and not pendingDot.before[id] and not trackedDots[id] then
+            pendingDot.before = nil
+            trackedDots[id] = pendingDot
+            pendingDot = nil
+        end
+    end)
+end
+
 local function OnTargetAura(updateInfo)
-    if type(updateInfo) ~= "table" then return end
-    if updateInfo.removedAuraInstanceIDs then
-        for _, id in ipairs(updateInfo.removedAuraInstanceIDs) do
+    if type(updateInfo) ~= "table" or (issecretvalue and issecretvalue(updateInfo)) then return end
+    local removed = updateInfo.removedAuraInstanceIDs
+    if type(removed) == "table" and not (issecretvalue and issecretvalue(removed)) then
+        for _, id in ipairs(removed) do
             id = Safe(id)
             if id then trackedDots[id] = nil end
-        end
-    end
-    if pendingDot and GetTime() - pendingDot.start < 1.5 and updateInfo.addedAuras then
-        for _, aura in ipairs(updateInfo.addedAuras) do
-            local id = Safe(aura.auraInstanceID)
-            local sid = Safe(aura.spellId)
-            local mine = Safe(aura.isFromPlayerOrPlayerPet)
-            -- readable: must be our spell; hidden: take the first new debuff
-            if id and (sid == nil or sid == pendingDot.spellID) and mine ~= false then
-                trackedDots[id] = pendingDot
-                pendingDot = nil
-                break
-            end
         end
     end
 end
@@ -1729,20 +1771,8 @@ local function RemainingFor(auraInstanceID)
     return nil
 end
 
-local function ForEachTargetDebuffFrame(fn)
-    local tf = TargetFrame
-    if not tf then return end
-    if tf.auraPools and tf.auraPools.EnumerateActive then
-        for frame in tf.auraPools:EnumerateActive() do fn(frame) end
-    else
-        for i = 1, 40 do
-            local f = _G["TargetFrameDebuff" .. i]
-            if f then fn(f) end
-        end
-    end
-end
-
 local function RefreshDotTexts()
+    MatchPendingDot()
     ForEachTargetDebuffFrame(function(frame)
         if not frame.DPCDot then
             frame.DPCDot = frame:CreateFontString(nil, "OVERLAY")
