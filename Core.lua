@@ -1571,74 +1571,90 @@ local function BuildReport()
 
     L("")
     L("=== Frame under the mouse ===")
-    do
-        local focus
-        if GetMouseFoci then
-            local foci = GetMouseFoci()
-            focus = foci and foci[1]
-        elseif GetMouseFocus then
-            focus = GetMouseFocus()
-        end
-        if not focus then
-            L("(none)")
-        else
-            local chain, f = {}, focus
-            for _ = 1, 8 do
-                if not f then break end
-                local ok, n = pcall(f.GetName, f)
-                local okT, t = pcall(f.GetObjectType, f)
-                table.insert(chain, string.format("%s(%s)", tostring(ok and n or "?"), tostring(okT and t or "?")))
-                local okP, p = pcall(f.GetParent, f)
-                f = okP and p or nil
+    local okFrames, errFrames = pcall(function()
+        -- Aura icons can be "forbidden" frames that addons may not look into;
+        -- every frame is checked inside pcall so one of those cannot break the report.
+        do
+            local focus
+            if GetMouseFoci then
+                local foci = GetMouseFoci()
+                focus = foci and foci[1]
+            elseif GetMouseFocus then
+                focus = GetMouseFocus()
             end
-            L("Chain: %s", table.concat(chain, " < "))
-            local keys = {}
-            for k, v in pairs(focus) do
-                if type(k) == "string" and type(v) ~= "function" and k ~= "0" then
-                    local shown = (issecretvalue and issecretvalue(v)) and "secret" or type(v)
-                    table.insert(keys, k .. "=" .. shown)
-                end
-            end
-            table.sort(keys)
-            L("Fields: %s", table.concat(keys, ", ", 1, math.min(#keys, 40)))
-            L("auraInstanceID readable: %s", tostring(Safe(focus.auraInstanceID)))
-        end
-    end
-    if TargetFrame then
-        local names = {}
-        for _, c in ipairs({ TargetFrame:GetChildren() }) do
-            local ok, n = pcall(c.GetName, c)
-            table.insert(names, tostring(ok and n or "?"))
-        end
-        L("TargetFrame children: %s", table.concat(names, ", "))
-    else
-        L("TargetFrame: missing")
-    end
-
-    -- Every visible aura-like icon anywhere in the UI, with where it sits
-    if EnumerateFrames then
-        local listed, frame = 0, EnumerateFrames()
-        L("Visible aura icons in the whole UI:")
-        while frame and listed < 15 do
-            local ok, shown = pcall(frame.IsVisible, frame)
-            if ok and shown and not frame.DPC and not frame.action and (frame.auraInstanceID or (frame.Icon and frame.Cooldown)
-                                  or (frame.icon and frame.cooldown)) then
-                local chain, f = {}, frame
-                for _ = 1, 5 do
+            if not focus then
+                L("(none)")
+            else
+                local chain, f = {}, focus
+                for _ = 1, 8 do
                     if not f then break end
-                    local okN, n = pcall(f.GetName, f)
-                    table.insert(chain, tostring(okN and n or "?"))
+                    local ok, n = pcall(f.GetName, f)
+                    local okT, t = pcall(f.GetObjectType, f)
+                    table.insert(chain, string.format("%s(%s)", tostring(ok and n or "?"), tostring(okT and t or "?")))
                     local okP, p = pcall(f.GetParent, f)
                     f = okP and p or nil
                 end
-                L("  %s | auraInstanceID %s", table.concat(chain, " < "),
-                    frame.auraInstanceID and (Safe(frame.auraInstanceID) and "readable" or "hidden") or "none")
-                listed = listed + 1
+                L("Chain: %s", table.concat(chain, " < "))
+                local okKeys, errKeys = pcall(function()
+                    local keys = {}
+                    for k, v in pairs(focus) do
+                        if type(k) == "string" and type(v) ~= "function" and k ~= "0" then
+                            local shown = (issecretvalue and issecretvalue(v)) and "secret" or type(v)
+                            table.insert(keys, k .. "=" .. shown)
+                        end
+                    end
+                    table.sort(keys)
+                    L("Fields: %s", table.concat(keys, ", ", 1, math.min(#keys, 40)))
+                    L("auraInstanceID readable: %s", tostring(Safe(focus.auraInstanceID)))
+                end)
+                if not okKeys then L("Fields: protected frame, addons may not look inside (%s)", tostring(errKeys)) end
             end
-            frame = EnumerateFrames(frame)
         end
-        if listed == 0 then L("  (none found)") end
-    end
+        if TargetFrame then
+            local names = {}
+            for _, c in ipairs({ TargetFrame:GetChildren() }) do
+                local ok, n = pcall(c.GetName, c)
+                table.insert(names, tostring(ok and n or "?"))
+            end
+            L("TargetFrame children: %s", table.concat(names, ", "))
+        else
+            L("TargetFrame: missing")
+        end
+
+        -- Every visible aura-like icon anywhere in the UI, with where it sits
+        if EnumerateFrames then
+            local listed, frame = 0, EnumerateFrames()
+            L("Visible aura icons in the whole UI:")
+            while frame and listed < 15 do
+                local ok, shown = pcall(frame.IsVisible, frame)
+                local okLook, looksLikeAura = pcall(function()
+                    return not frame.DPC and not frame.action and (frame.auraInstanceID
+                        or (frame.Icon and frame.Cooldown) or (frame.icon and frame.cooldown)) and true or false
+                end)
+                if not okLook then
+                    local okN, n = pcall(frame.GetName, frame)
+                    L("  %s | protected frame (addons may not look inside)", tostring(okN and n or "?"))
+                    listed = listed + 1
+                elseif ok and shown and looksLikeAura and (frame.auraInstanceID or (frame.Icon and frame.Cooldown)
+                                      or (frame.icon and frame.cooldown)) then
+                    local chain, f = {}, frame
+                    for _ = 1, 5 do
+                        if not f then break end
+                        local okN, n = pcall(f.GetName, f)
+                        table.insert(chain, tostring(okN and n or "?"))
+                        local okP, p = pcall(f.GetParent, f)
+                        f = okP and p or nil
+                    end
+                    L("  %s | auraInstanceID %s", table.concat(chain, " < "),
+                        frame.auraInstanceID and (Safe(frame.auraInstanceID) and "readable" or "hidden") or "none")
+                    listed = listed + 1
+                end
+                frame = EnumerateFrames(frame)
+            end
+            if listed == 0 then L("  (none found)") end
+        end
+    end)
+    if not okFrames then L("(could not inspect: %s)", tostring(errFrames)) end
 
     L("")
     L("=== Cooldown Manager icons ===")
@@ -1701,7 +1717,11 @@ local function BuildDebugWindow()
     fr.edit = edit
 
     local function Fill()
-        edit:SetText(BuildReport())
+        local ok, report = pcall(BuildReport)
+        if not ok then
+            report = "The debug report failed: " .. tostring(report):gsub("|", "||")
+        end
+        edit:SetText(report)
         edit:SetCursorPosition(0)
         edit:SetFocus()
         edit:HighlightText()
