@@ -990,8 +990,14 @@ local function GetColor(m)
     return m.color
 end
 
+-- Button text: whole numbers (decimals are too small to read on a button).
+-- Per-resource values below 10 keep one decimal, as "1" vs "1.4" matters there.
 local function Short(x)
-    if x >= 100 then return string.format("%d", Round(x)) end
+    return tostring(Round(x))
+end
+
+local function ShortRatio(x)
+    if x >= 10 then return tostring(Round(x)) end
     return string.format("%.1f", x)
 end
 
@@ -1039,7 +1045,7 @@ local function BuildMetrics(spellID, isItem)
             for _, c in ipairs(Costs()) do
                 table.insert(tip, { "Damage per " .. c.name, string.format("%.2f", total / c.cost) })
             end
-            v.dmgPerRes = { bar = Short(total / Costs()[1].cost), tip = tip }
+            v.dmgPerRes = { bar = ShortRatio(total / Costs()[1].cost), tip = tip }
         end
         if d.realSP > 0 and d.spBonus > 0 then
             v.spBonus = { bar = "+" .. Round(d.spBonus), tip = { { "From spell power",
@@ -1066,7 +1072,7 @@ local function BuildMetrics(spellID, isItem)
             for _, c in ipairs(Costs()) do
                 table.insert(tip, { "Healing per " .. c.name, string.format("%.2f", d.healTotal / c.cost) })
             end
-            v.healPerRes = { bar = Short(d.healTotal / Costs()[1].cost), tip = tip }
+            v.healPerRes = { bar = ShortRatio(d.healTotal / Costs()[1].cost), tip = tip }
         end
         if d.realHP > 0 and d.hpBonus > 0 then
             v.hpBonus = { bar = "+" .. Round(d.hpBonus), tip = { { "From healing power",
