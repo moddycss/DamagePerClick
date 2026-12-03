@@ -1659,6 +1659,14 @@ local function BuildReport()
     return (table.concat(out, "\n"):gsub("|", "||"))
 end
 
+-- The template's X button closes through Blizzard's panel system, which can
+-- refuse during combat. Our windows are plain frames, so just hide them.
+local function MakeClosableInCombat(fr)
+    if fr.CloseButton then
+        fr.CloseButton:SetScript("OnClick", function() fr:Hide() end)
+    end
+end
+
 local debugFrame
 
 local function BuildDebugWindow()
@@ -1673,6 +1681,7 @@ local function BuildDebugWindow()
     fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
     fr:Hide()
     table.insert(UISpecialFrames, "DamagePerClickDebug")
+    MakeClosableInCombat(fr)
 
     local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
@@ -1714,6 +1723,12 @@ local function BuildDebugWindow()
     local hint = fr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     hint:SetPoint("LEFT", selectAll, "RIGHT", 10, 0)
     hint:SetText("Text is selected - press Ctrl+C and paste it to Claude")
+
+    local close = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    close:SetSize(80, 22)
+    close:SetText("Close")
+    close:SetPoint("BOTTOMRIGHT", -14, 12)
+    close:SetScript("OnClick", function() fr:Hide() end)
 
     fr:SetScript("OnShow", Fill)
     return fr
@@ -1946,6 +1961,7 @@ local function BuildSettings()
     fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
     fr:Hide()
     table.insert(UISpecialFrames, "DamagePerClickSettings")   -- close with Esc
+    MakeClosableInCombat(fr)
 
     local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
