@@ -14,7 +14,8 @@ local DEFAULTS = {
     useResist         = true,   -- reduce by target's level-based resistance
     useArmor          = true,   -- reduce physical damage by estimated target armor
     tooltipIncludesSP = true,   -- modern tooltips show damage incl. spell power and talents
-    fontSize          = 11,
+    fontSize          = 12,
+    thickOutline      = true,   -- thick black border around the numbers
     cdm               = true,   -- also show numbers on Cooldown Manager icons
     showKill          = true,   -- skull on the button if the next cast kills the target
     dotRemaining      = true,   -- damage left on your DoTs, shown on the target frame debuffs
@@ -953,7 +954,8 @@ end
 -- sharing a spot are stacked.
 ---------------------------------------------------------------------------
 local WHITE, GOLD, LIGHTGOLD = { 1, 1, 1 }, { 1, 0.82, 0 }, { 1, 0.93, 0.6 }
-local GREEN, LIGHTGREEN, BLUE = { 0.2, 1, 0.2 }, { 0.7, 1, 0.7 }, { 0.25, 0.6, 1 }
+-- Mana: light sky blue, much easier to read than dark blue on spell icons
+local GREEN, LIGHTGREEN, BLUE = { 0.2, 1, 0.2 }, { 0.7, 1, 0.7 }, { 0.45, 0.85, 1 }
 local GREY = { 0.6, 0.6, 0.6 }
 
 local METRICS = {
@@ -1093,7 +1095,8 @@ end
 ---------------------------------------------------------------------------
 local function StyleLabels(ov)
     local font = NumberFontNormal and NumberFontNormal:GetFont() or STANDARD_TEXT_FONT
-    for _, fs in pairs(ov.fs) do fs:SetFont(font, DB.fontSize, "OUTLINE") end
+    local outline = DB.thickOutline and "THICKOUTLINE" or "OUTLINE"
+    for _, fs in pairs(ov.fs) do fs:SetFont(font, DB.fontSize, outline) end
 end
 
 local function CreateOverlay(button)
@@ -1991,6 +1994,12 @@ local function OpenColorPicker(c, onChange, onCancel)
     end
 end
 
+local function RestyleAll()
+    for _, btn in ipairs(buttons) do StyleLabels(btn.DPC) end
+    for _, icon in ipairs(cdmIcons) do StyleLabels(icon.DPC) end
+    RequestUpdate()
+end
+
 local function BuildSettings()
     local fr = CreateFrame("Frame", "DamagePerClickSettings", UIParent, "BasicFrameTemplateWithInset")
     fr:SetWidth(500)
@@ -2156,11 +2165,22 @@ local function BuildSettings()
     local function SetSize(n)
         DB.fontSize = math.max(6, math.min(24, n))
         sizeLabel:SetText("Font size on buttons: " .. DB.fontSize)
-        for _, btn in ipairs(buttons) do StyleLabels(btn.DPC) end
-        RequestUpdate()
+        RestyleAll()
     end
     minus:SetScript("OnClick", function() SetSize(DB.fontSize - 1) end)
     plus:SetScript("OnClick", function() SetSize(DB.fontSize + 1) end)
+    y = y - 26
+
+    -- Thick black border around the numbers
+    local thick = CreateFrame("CheckButton", nil, fr, "UICheckButtonTemplate")
+    thick:SetSize(24, 24)
+    thick:SetPoint("TOPLEFT", COL_BUTTON, y)
+    Text(16, y - 5, "Thick black border on numbers")
+    thick:SetScript("OnClick", function(self)
+        DB.thickOutline = self:GetChecked() and true or false
+        RestyleAll()
+    end)
+    table.insert(swatches, function() thick:SetChecked(DB.thickOutline) end)
     y = y - 32
 
     -- Calculation options
@@ -2312,6 +2332,10 @@ OnEvent = function(self, event, arg1, arg2, arg3)
             DB.tooltipIncludesSP = true
             DB.migratedIncludesSP = true
         end
+        if not DB.migratedFont12 then          -- 1.0.21.0: default font 11 -> 12
+            if DB.fontSize == 11 then DB.fontSize = 12 end
+            DB.migratedFont12 = true
+        end
         self:UnregisterEvent("ADDON_LOADED")
 
         local events = {
@@ -2365,7 +2389,7 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         Print("tooltip already includes spell power: " .. (DB.tooltipIncludesSP and "YES" or "NO"))
     elseif cmd == "size" and tonumber(arg) then
         DB.fontSize = math.max(6, math.min(24, tonumber(arg)))
-        for _, b in ipairs(buttons) do StyleLabels(b.DPC) end
+        RestyleAll()
         Print("font size " .. DB.fontSize)
     elseif cmd == "debug" then
         local delay = tonumber(arg)
