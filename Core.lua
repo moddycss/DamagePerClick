@@ -954,8 +954,8 @@ end
 -- sharing a spot are stacked.
 ---------------------------------------------------------------------------
 local WHITE, GOLD, LIGHTGOLD = { 1, 1, 1 }, { 1, 0.82, 0 }, { 1, 0.93, 0.6 }
--- Mana: light sky blue, much easier to read than dark blue on spell icons
-local GREEN, LIGHTGREEN, BLUE = { 0.2, 1, 0.2 }, { 0.7, 1, 0.7 }, { 0.45, 0.85, 1 }
+-- Mana: #6FC3FF, much easier to read than dark blue on spell icons
+local GREEN, LIGHTGREEN, BLUE = { 0.2, 1, 0.2 }, { 0.7, 1, 0.7 }, { 111 / 255, 195 / 255, 1 }
 local GREY = { 0.6, 0.6, 0.6 }
 
 local METRICS = {
