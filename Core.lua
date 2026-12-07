@@ -377,7 +377,22 @@ local function ParseDescription(desc)
     text = text:gsub("\226\128\147", "-"):gsub("\226\128\148", "-")   -- en/em dash -> "-"
     text = text:gsub("\194\160", " ")                                   -- non-breaking space
 
-    local r = { direct = 0, dot = 0, duration = 0, mana = ParseMana(text) }
+    -- Costs to yourself (runes, some trinkets) are not damage on the target
+    local selfCost
+    for _, pat in ipairs({
+        "(%d+) to (%d+) damage to you", "(%d+) damage to you",
+        "cost of (%d+) to (%d+) life", "cost of (%d+) to (%d+) health",
+        "cost of (%d+) life", "cost of (%d+) health",
+    }) do
+        local s1, e1, a1, b1 = text:find(pat)
+        if s1 then
+            selfCost = b1 and (tonumber(a1) + tonumber(b1)) / 2 or tonumber(a1)
+            text = Blank(text, s1, e1)
+            break
+        end
+    end
+
+    local r = { direct = 0, dot = 0, duration = 0, mana = ParseMana(text), selfCost = selfCost }
     r.heal, text = ParseHeal(text)
     local function NoteSchool(word)
         if not r.school and word and SCHOOLS[word] then r.school = SCHOOLS[word] end
@@ -478,7 +493,7 @@ local function ParseDescription(desc)
         end
     end
 
-    if r.direct == 0 and r.dot == 0 and r.mana == 0
+    if r.direct == 0 and r.dot == 0 and r.mana == 0 and not r.selfCost
        and r.heal.direct == 0 and r.heal.dot == 0 then return nil end
     return r
 end
@@ -796,8 +811,30 @@ local function CalculateAutoAttack(kind, name, castTime)
 end
 
 -- Returns instant, total, breakdown   (or nil)
+-- The "Use: ..." line of an item's tooltip (helmets, trinkets, runes ...)
+local useTextCache = {}
+local function GetItemUseText(itemID)
+    if type(itemID) ~= "number" then return nil end
+    if useTextCache[itemID] then return useTextCache[itemID] end
+    if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return nil end
+    local ok, data = pcall(C_TooltipInfo.GetItemByID, itemID)
+    if not ok or not data or not data.lines then return nil end
+    local parts = {}
+    for _, line in ipairs(data.lines) do
+        local t = Safe(line.leftText)
+        local use = t and t:match("^Use: (.+)")
+        if use then table.insert(parts, use) end
+    end
+    if #parts == 0 then return nil end
+    useTextCache[itemID] = table.concat(parts, " ")
+    return useTextCache[itemID]
+end
+
+-- isItem: false/nil for spells, or the item ID for items
 local function CalculateSpell(spellID, isItem)
     local name, castTime, desc, maxRange = GetSpellData(spellID)
+    local useText = GetItemUseText(isItem)
+    if useText then desc = useText end
     local autoKind = not isItem and (AUTO_IDS[spellID] or (name and AUTO_ATTACKS[name:lower()]))
     if autoKind then return CalculateAutoAttack(autoKind, name, castTime) end
     local parsed = ParseDescription(desc)
@@ -907,13 +944,20 @@ local function GetActionSpellID(slot)
     if actionType == "spell" then return id end
     if actionType == "item" then
         local sid = GetItemSpellID(id)
-        if sid then return sid, true end
+        if sid then return sid, id end
     end
     if actionType == "macro" then
         if subType == "spell" then return id end
         if subType == "item" then
             local sid = GetItemSpellID(id)
-            if sid then return sid, true end
+            if sid then return sid, id end
+        end
+        -- macros like "/use 1" (helmet) or "/use Demonic Rune"
+        if GetMacroItem then
+            local _, link = GetMacroItem(id)
+            local itemID = link and tonumber(link:match("item:(%d+)"))
+            local sid = itemID and GetItemSpellID(itemID)
+            if sid then return sid, itemID end
         end
         if GetMacroSpell then return GetMacroSpell(id) end
     end
@@ -1089,6 +1133,9 @@ local function BuildMetrics(spellID, isItem)
     -- Mana
     if d.mana > 0 then
         v.mana = { bar = Round(d.mana), tip = { { "Mana gained", Round(d.mana) } } }
+        if d.parsed and d.parsed.selfCost then
+            table.insert(v.mana.tip, { "Costs you", Round(d.parsed.selfCost) .. " health" })
+        end
     end
 
     return v, d
@@ -1554,9 +1601,12 @@ local function BuildReport()
         if id and not seen[id] then
             seen[id] = true
             local name, castTime, desc = GetSpellData(id)
+            local useText = GetItemUseText(isItem)
             L("")
-            L("[slot %s] %s (spell %d)%s", tostring(slot), tostring(name), id, isItem and " [item]" or "")
-            L("  Text: %s", (desc or "<empty>"):gsub("\r?\n", " / "))
+            L("[slot %s] %s (spell %d)%s", tostring(slot), tostring(name), id,
+                isItem and (" [item " .. tostring(isItem) .. "]") or "")
+            L("  Text%s: %s", useText and " (item Use: line)" or "",
+                (useText or desc or "<empty>"):gsub("\r?\n", " / "))
             local costs = {}
             for _, c in ipairs(GetResourceCosts(id)) do
                 table.insert(costs, string.format("%s %.0f", c.name, c.cost))
