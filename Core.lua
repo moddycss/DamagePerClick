@@ -398,6 +398,12 @@ local function ParseDescription(desc)
         if not r.school and word and SCHOOLS[word] then r.school = SCHOOLS[word] end
     end
 
+    -- Drain Mana (Forever): "transfers 44 mana every 1 sec from the target to the
+    -- caster. lasts 5 sec." -> what you gain is also what the target loses
+    if r.mana > 0 and text:find("mana every") and text:find("from the target") then
+        r.manaDrain = r.mana
+    end
+
     -- Mana Burn (Forever): "drains 199 to 211 mana from a target. For each mana
     -- drained in this way, the target takes 0.5 shadow damage."
     do
