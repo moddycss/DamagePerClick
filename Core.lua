@@ -29,13 +29,13 @@ local DEFAULTS = {
     bar = {
         dmgInstant = true,  dmgTotal = true,  dps = false, dmgPerRes = false, spBonus = false,
         healInstant = true, healTotal = true, hps = false, healPerRes = false, hpBonus = false,
-        mana = true, selfCost = true,
+        mana = true, selfCost = true, manaDrain = true,
     },
     -- which numbers are shown in the mouseover tooltip
     tip = {
         dmgInstant = true,  dmgTotal = true,  dps = true,  dmgPerRes = true,  spBonus = true,
         healInstant = true, healTotal = true, hps = true,  healPerRes = true,  hpBonus = true,
-        mana = true, selfCost = true,
+        mana = true, selfCost = true, manaDrain = true,
     },
 }
 
@@ -396,6 +396,24 @@ local function ParseDescription(desc)
     r.heal, text = ParseHeal(text)
     local function NoteSchool(word)
         if not r.school and word and SCHOOLS[word] then r.school = SCHOOLS[word] end
+    end
+
+    -- Mana Burn (Forever): "drains 199 to 211 mana from a target. For each mana
+    -- drained in this way, the target takes 0.5 shadow damage."
+    do
+        local s1, e1, a1, b1 = text:find("drains (%d+) to (%d+) mana from")
+        if not s1 then s1, e1, a1, b1 = text:find("destroys (%d+) to (%d+) mana") end
+        if s1 then
+            local avg = (tonumber(a1) + tonumber(b1)) / 2
+            r.manaDrain = avg
+            text = Blank(text, s1, e1)
+            local s2, e2, f, school = text:find("(%d+%.?%d*) (%a+) damage")
+            if s2 then
+                r.direct = avg * tonumber(f)
+                NoteSchool(school)
+            end
+            return r
+        end
     end
 
     -- Finishing moves: "1 point : 6-10 damage", "2 points: 40 damage over 10 sec" ...
@@ -1019,6 +1037,7 @@ local METRICS = {
     { key = "hpBonus",     label = "Bonus from healing power",  color = LIGHTGREEN, anchor = "TOPLEFT" },
     { key = "mana",        label = "Mana gained",               color = BLUE,       anchor = "TOP" },
     { key = "selfCost",    label = "Damage to you (cost)",      color = { 1, 0.25, 0.25 }, anchor = "RIGHT" },
+    { key = "manaDrain",   label = "Mana drained from target",  color = BLUE,       anchor = "RIGHT" },
 }
 
 -- Spots on a button, in the order the settings button cycles through them
@@ -1134,6 +1153,12 @@ local function BuildMetrics(spellID, isItem)
     -- Mana
     if d.mana > 0 then
         v.mana = { bar = Round(d.mana), tip = { { "Mana gained", Round(d.mana) } } }
+    end
+
+    -- Mana taken from the target (Mana Burn): blue, with a minus
+    if d.parsed and d.parsed.manaDrain and d.parsed.manaDrain > 0 then
+        v.manaDrain = { bar = "-" .. Round(d.parsed.manaDrain),
+                        tip = { { "Mana drained from target", Round(d.parsed.manaDrain) } } }
     end
 
     -- Health it costs you to use (runes, some trinkets): red
