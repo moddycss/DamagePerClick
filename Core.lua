@@ -29,13 +29,13 @@ local DEFAULTS = {
     bar = {
         dmgInstant = true,  dmgTotal = true,  dps = false, dmgPerRes = false, spBonus = false,
         healInstant = true, healTotal = true, hps = false, healPerRes = false, hpBonus = false,
-        mana = true,
+        mana = true, selfCost = true,
     },
     -- which numbers are shown in the mouseover tooltip
     tip = {
         dmgInstant = true,  dmgTotal = true,  dps = true,  dmgPerRes = true,  spBonus = true,
         healInstant = true, healTotal = true, hps = true,  healPerRes = true,  hpBonus = true,
-        mana = true,
+        mana = true, selfCost = true,
     },
 }
 
@@ -1018,6 +1018,7 @@ local METRICS = {
     { key = "healPerRes",  label = "Healing per Mana/Rage/Energy", color = GREEN,   anchor = "BOTTOMRIGHT" },
     { key = "hpBonus",     label = "Bonus from healing power",  color = LIGHTGREEN, anchor = "TOPLEFT" },
     { key = "mana",        label = "Mana gained",               color = BLUE,       anchor = "TOP" },
+    { key = "selfCost",    label = "Damage to you (cost)",      color = { 1, 0.25, 0.25 }, anchor = "RIGHT" },
 }
 
 -- Spots on a button, in the order the settings button cycles through them
@@ -1133,9 +1134,12 @@ local function BuildMetrics(spellID, isItem)
     -- Mana
     if d.mana > 0 then
         v.mana = { bar = Round(d.mana), tip = { { "Mana gained", Round(d.mana) } } }
-        if d.parsed and d.parsed.selfCost then
-            table.insert(v.mana.tip, { "Costs you", Round(d.parsed.selfCost) .. " health" })
-        end
+    end
+
+    -- Health it costs you to use (runes, some trinkets): red
+    if d.parsed and d.parsed.selfCost and d.parsed.selfCost > 0 then
+        v.selfCost = { bar = "-" .. Round(d.parsed.selfCost),
+                       tip = { { "Damage to you", Round(d.parsed.selfCost) .. " health" } } }
     end
 
     return v, d
