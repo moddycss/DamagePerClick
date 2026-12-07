@@ -21,6 +21,10 @@ local DEFAULTS = {
     dotAboveIcons     = true,   -- damage left on your DoT, above its button / Cooldown Manager icon
     colors            = {},     -- custom text colour per number: [key] = { r, g, b }
     pos               = {},     -- custom spot on the button per number: [key] = "TOPLEFT" ...
+    -- Spell lists: spells you have unticked (by lower-case name; every spell is on by default)
+    hideBar           = {},     -- no numbers on the action bar for these
+    hideCDM           = {},     -- no numbers on the Cooldown Manager for these
+    seenNames         = {},     -- spells/items seen on your bars or Cooldown Manager: [lower] = "Name"
     -- which numbers are shown on the action buttons
     bar = {
         dmgInstant = true,  dmgTotal = true,  dps = false, dmgPerRes = false, spBonus = false,
@@ -1299,8 +1303,16 @@ local function UpdateButton(button)
         spellID, isItem = GetActionSpellID(GetActionSlot(button))
     end
     if not spellID then ov.dotName = nil; LayoutButton(ov, nil); return end
-    local spellName = not isItem and GetSpellData(spellID)
-    ov.dotName = spellName and spellName:lower() or nil
+    local fullName = GetSpellData(spellID)
+    local lower = fullName and fullName:lower()
+    if lower then DB.seenNames[lower] = fullName end
+    -- unticked in the Spell lists window for this place: show nothing on this icon
+    if lower and (isCDM and DB.hideCDM or DB.hideBar)[lower] then
+        ov.dotName = nil
+        LayoutButton(ov, nil)
+        return
+    end
+    ov.dotName = (not isItem and lower) or nil
     local v, d = BuildMetrics(spellID, isItem)
     if not v and Spell and Spell.CreateFromSpellID then
         -- description may not be cached yet; retry once it loads
@@ -1981,6 +1993,140 @@ local function OpenColorPicker(c, onChange, onCancel)
     end
 end
 
+---------------------------------------------------------------------------
+-- Spell lists window: every spell you know (and anything seen on your bars or
+-- Cooldown Manager), with a tick for "Action bar" and one for "Cooldown
+-- Manager". Unticked = no DamagePerClick numbers on that kind of icon, e.g. so
+-- Blizzard's cooldown timer on a small Cooldown Manager icon is easy to read.
+-- New spells are ticked automatically (only unticked ones are stored).
+---------------------------------------------------------------------------
+local function CollectKnownSpellNames()
+    local names = {}
+    local function Add(n)
+        if type(n) == "string" and n ~= "" then names[n:lower()] = n end
+    end
+    if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines then
+        local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+        local spellType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell
+        for i = 1, C_SpellBook.GetNumSpellBookSkillLines() do
+            local line = C_SpellBook.GetSpellBookSkillLineInfo(i)
+            if line and line.itemIndexOffset and line.numSpellBookItems then
+                for j = line.itemIndexOffset + 1, line.itemIndexOffset + line.numSpellBookItems do
+                    local ok, info = pcall(C_SpellBook.GetSpellBookItemInfo, j, bank)
+                    if ok and info and not info.isPassive
+                       and (spellType == nil or info.itemType == spellType) then
+                        Add(info.name)
+                    end
+                end
+            end
+        end
+    elseif GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemName then   -- older clients
+        for tab = 1, GetNumSpellTabs() do
+            local _, _, offset, num = GetSpellTabInfo(tab)
+            for j = offset + 1, offset + num do
+                local passive = IsPassiveSpell and IsPassiveSpell(j, "spell")
+                if not passive then Add(GetSpellBookItemName(j, "spell")) end
+            end
+        end
+    end
+    for lower, n in pairs(DB.seenNames or {}) do names[lower] = n end
+    return names
+end
+
+local spellListFrame
+local function BuildSpellListWindow()
+    local fr = CreateFrame("Frame", "DamagePerClickSpellLists", UIParent, "BasicFrameTemplateWithInset")
+    fr:SetSize(380, 460)
+    fr:SetPoint("CENTER", 220, 0)
+    fr:SetFrameStrata("DIALOG")
+    fr:SetMovable(true)
+    fr:EnableMouse(true)
+    fr:RegisterForDrag("LeftButton")
+    fr:SetScript("OnDragStart", fr.StartMoving)
+    fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
+    fr:Hide()
+    table.insert(UISpecialFrames, "DamagePerClickSpellLists")
+    MakeClosableInCombat(fr)
+
+    local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
+    title:SetText("DamagePerClick - Spell lists")
+
+    local COL_BAR, COL_CDM = 230, 300
+    local function Header(x, y, text)
+        local h = fr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        h:SetPoint("TOPLEFT", x, y)
+        h:SetText(text)
+        return h
+    end
+    Header(16, -32, "Spell")
+    Header(COL_BAR - 14, -32, "Action bar")
+    Header(COL_CDM - 4, -32, "Cooldown")
+    local hint = fr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("TOPLEFT", 16, -48)
+    hint:SetText("Untick to remove the numbers from that place.")
+
+    local scroll = CreateFrame("ScrollFrame", nil, fr, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 10, -64)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 14)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(330, 10)
+    scroll:SetScrollChild(content)
+
+    local rows = {}
+    local function Row(i)
+        local r = rows[i]
+        if r then return r end
+        r = CreateFrame("Frame", nil, content)
+        r:SetSize(330, 22)
+        r:SetPoint("TOPLEFT", 0, -(i - 1) * 22)
+        r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        r.text:SetPoint("LEFT", 6, 0)
+        r.text:SetWidth(200)
+        r.text:SetJustifyH("LEFT")
+        r.bar = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
+        r.bar:SetSize(22, 22)
+        r.bar:SetPoint("LEFT", COL_BAR - 10, 0)
+        r.cdm = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
+        r.cdm:SetSize(22, 22)
+        r.cdm:SetPoint("LEFT", COL_CDM - 10, 0)
+        local function Bind(cb, listKey)
+            cb:SetScript("OnClick", function(self)
+                DB[listKey][r.key] = (not self:GetChecked()) or nil   -- only unticked are stored
+                RequestUpdate()
+            end)
+        end
+        Bind(r.bar, "hideBar")
+        Bind(r.cdm, "hideCDM")
+        rows[i] = r
+        return r
+    end
+
+    function fr:Fill()
+        local names = CollectKnownSpellNames()
+        local list = {}
+        for lower, n in pairs(names) do table.insert(list, { key = lower, name = n }) end
+        table.sort(list, function(a, b) return a.key < b.key end)
+        for i, entry in ipairs(list) do
+            local r = Row(i)
+            r.key = entry.key
+            r.text:SetText(entry.name)
+            r.bar:SetChecked(not DB.hideBar[entry.key])
+            r.cdm:SetChecked(not DB.hideCDM[entry.key])
+            r:Show()
+        end
+        for i = #list + 1, #rows do rows[i]:Hide() end
+        content:SetHeight(math.max(10, #list * 22))
+    end
+    fr:SetScript("OnShow", fr.Fill)
+    return fr
+end
+
+local function ToggleSpellLists()
+    spellListFrame = spellListFrame or BuildSpellListWindow()
+    spellListFrame:SetShown(not spellListFrame:IsShown())
+end
+
 local function RestyleAll()
     for _, btn in ipairs(buttons) do StyleLabels(btn.DPC) end
     for _, icon in ipairs(cdmIcons) do StyleLabels(icon.DPC) end
@@ -2183,6 +2329,12 @@ local function BuildSettings()
     dbg:SetPoint("LEFT", reset, "RIGHT", 8, 0)
     dbg:SetScript("OnClick", ToggleDebugWindow)
 
+    local lists = CreateFrame("Button", nil, fr, "UIPanelButtonTemplate")
+    lists:SetSize(110, 20)
+    lists:SetText("Spell lists")
+    lists:SetPoint("LEFT", dbg, "RIGHT", 8, 0)
+    lists:SetScript("OnClick", ToggleSpellLists)
+
     reset:SetScript("OnClick", function()
         DB.colors = {}
         DB.pos = {}
@@ -2348,6 +2500,9 @@ OnEvent = function(self, event, arg1, arg2, arg3)
             end
         end
         return
+    end
+    if event == "SPELLS_CHANGED" and spellListFrame and spellListFrame:IsShown() then
+        spellListFrame:Fill()                  -- newly learned spells appear straight away
     end
     if event == "SPELLS_CHANGED" or event == "PLAYER_LEVEL_UP" then
         wipe(channelCache); wipe(kindCache)
