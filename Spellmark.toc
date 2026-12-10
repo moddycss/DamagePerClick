@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Spellmark
+## Notes: Damage, healing, mana and DPS numbers on your action buttons and Cooldown Manager icons, with a live DoT countdown and a kill skull.
+## Author: moddycss
+## Version: 1.0.28.0
+## SavedVariables: SpellmarkDB
+# Created with the help of AI (Claude).
+## IconTexture: Interface\Icons\Spell_Fire_FlameBolt
+## AddonCompartmentFunc: Spellmark_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: Spellmark_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: Spellmark_OnAddonCompartmentLeave
+
+Core.lua

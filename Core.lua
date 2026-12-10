@@ -1,4 +1,4 @@
--- DamagePerClick - created with the help of AI (Claude). MIT licensed.
+-- Spellmark - created with the help of AI (Claude). MIT licensed.
 -- Shows expected spell numbers (damage, healing, mana, DPS ...) on your action
 -- bar buttons and in their mouseover tooltip. Every number can be switched on
 -- or off separately for the button and for the tooltip in the settings window.
@@ -66,7 +66,7 @@ local buttons = {}
 -- Helpers
 ---------------------------------------------------------------------------
 local function Print(msg)
-    print("|cff33ff99DamagePerClick|r: " .. tostring(msg))
+    print("|cff33ff99Spellmark|r: " .. tostring(msg))
 end
 
 -- Midnight-era "secret values" can't be used in addon math during combat.
@@ -1466,7 +1466,7 @@ local function AddTooltipForSpell(tt, spellID, isItem, noShow)
         if DB.tip[m.key] and v[m.key] then
             if not any then
                 tt:AddLine(" ")
-                tt:AddLine("DamagePerClick", 0.2, 1, 0.6)
+                tt:AddLine("Spellmark", 0.2, 1, 0.6)
                 any = true
             end
             local c = GetColor(m)
@@ -1549,7 +1549,7 @@ local function BuildReport()
     local function L(fmt, ...) table.insert(out, select("#", ...) > 0 and string.format(fmt, ...) or fmt) end
 
     local version, build, _, interface = GetBuildInfo()
-    L("DamagePerClick debug report")
+    L("Spellmark debug report")
     L("Addon %s | Client %s build %s interface %s | %s", GetVersion(), tostring(version),
         tostring(build), tostring(interface), date("%Y-%m-%d %H:%M"))
 
@@ -1825,7 +1825,7 @@ end
 local debugFrame
 
 local function BuildDebugWindow()
-    local fr = CreateFrame("Frame", "DamagePerClickDebug", UIParent, "BasicFrameTemplateWithInset")
+    local fr = CreateFrame("Frame", "SpellmarkDebug", UIParent, "BasicFrameTemplateWithInset")
     fr:SetSize(620, 440)
     fr:SetPoint("CENTER")
     fr:SetFrameStrata("DIALOG")
@@ -1835,12 +1835,12 @@ local function BuildDebugWindow()
     fr:SetScript("OnDragStart", fr.StartMoving)
     fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
     fr:Hide()
-    table.insert(UISpecialFrames, "DamagePerClickDebug")
+    table.insert(UISpecialFrames, "SpellmarkDebug")
     MakeClosableInCombat(fr)
 
     local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
-    title:SetText("DamagePerClick - Debug (Ctrl+A, Ctrl+C to copy)")
+    title:SetText("Spellmark - Debug (Ctrl+A, Ctrl+C to copy)")
 
     local scroll = CreateFrame("ScrollFrame", nil, fr, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", 14, -32)
@@ -2081,7 +2081,7 @@ end
 ---------------------------------------------------------------------------
 -- Spell lists window: every spell you know (and anything seen on your bars or
 -- Cooldown Manager), with a tick for "Action bar" and one for "Cooldown
--- Manager". Unticked = no DamagePerClick numbers on that kind of icon, e.g. so
+-- Manager". Unticked = no Spellmark numbers on that kind of icon, e.g. so
 -- Blizzard's cooldown timer on a small Cooldown Manager icon is easy to read.
 -- New spells are ticked automatically (only unticked ones are stored).
 ---------------------------------------------------------------------------
@@ -2120,7 +2120,7 @@ end
 
 local spellListFrame
 local function BuildSpellListWindow()
-    local fr = CreateFrame("Frame", "DamagePerClickSpellLists", UIParent, "BasicFrameTemplateWithInset")
+    local fr = CreateFrame("Frame", "SpellmarkSpellLists", UIParent, "BasicFrameTemplateWithInset")
     fr:SetSize(380, 460)
     fr:SetPoint("CENTER", 220, 0)
     fr:SetFrameStrata("DIALOG")
@@ -2130,12 +2130,12 @@ local function BuildSpellListWindow()
     fr:SetScript("OnDragStart", fr.StartMoving)
     fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
     fr:Hide()
-    table.insert(UISpecialFrames, "DamagePerClickSpellLists")
+    table.insert(UISpecialFrames, "SpellmarkSpellLists")
     MakeClosableInCombat(fr)
 
     local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
-    title:SetText("DamagePerClick - Spell lists")
+    title:SetText("Spellmark - Spell lists")
 
     local COL_BAR, COL_CDM = 230, 300
     local function Header(x, y, text)
@@ -2219,7 +2219,7 @@ local function RestyleAll()
 end
 
 local function BuildSettings()
-    local fr = CreateFrame("Frame", "DamagePerClickSettings", UIParent, "BasicFrameTemplateWithInset")
+    local fr = CreateFrame("Frame", "SpellmarkSettings", UIParent, "BasicFrameTemplateWithInset")
     fr:SetWidth(500)
     fr:SetPoint("CENTER")
     fr:SetFrameStrata("DIALOG")
@@ -2229,12 +2229,12 @@ local function BuildSettings()
     fr:SetScript("OnDragStart", fr.StartMoving)
     fr:SetScript("OnDragStop", fr.StopMovingOrSizing)
     fr:Hide()
-    table.insert(UISpecialFrames, "DamagePerClickSettings")   -- close with Esc
+    table.insert(UISpecialFrames, "SpellmarkSettings")   -- close with Esc
     MakeClosableInCombat(fr)
 
     local title = fr.TitleText or fr:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     if not fr.TitleText then title:SetPoint("TOP", 0, -5) end
-    title:SetText("DamagePerClick")
+    title:SetText("Spellmark")
 
     local COL_BUTTON, COL_TIP, COL_COLOR, COL_SPOT = 252, 312, 376, 420   -- x of the columns
     local swatches = {}
@@ -2471,7 +2471,7 @@ local function BuildSettings()
     RootCheck("tooltipIncludesSP", 20, y)
     local spText = Text(48, y - 5, "Game tooltips already include spell power")
     Help(spText, "Game tooltips already include spell power", {
-        "DamagePerClick reads the base damage from the spell's normal tooltip and adds your "
+        "Spellmark reads the base damage from the spell's normal tooltip and adds your "
             .. "spell power / healing power on top.",
         "If the game's own tooltip numbers already go up when you equip spell power gear, tick this "
             .. "so your spell power is not counted twice.",
@@ -2499,19 +2499,19 @@ local function ToggleSettings()
 end
 
 -- Called by the Addon Compartment (see the .toc)
-function DamagePerClick_OnAddonCompartmentClick()
+function Spellmark_OnAddonCompartmentClick()
     ToggleSettings()
 end
 
-function DamagePerClick_OnAddonCompartmentEnter(_, button)
+function Spellmark_OnAddonCompartmentEnter(_, button)
     local owner = (type(button) == "table" and button.GetObjectType and button) or AddonCompartmentFrame
     GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
-    GameTooltip:SetText("DamagePerClick")
+    GameTooltip:SetText("Spellmark")
     GameTooltip:AddLine("Click to open settings", 1, 1, 1)
     GameTooltip:Show()
 end
 
-function DamagePerClick_OnAddonCompartmentLeave()
+function Spellmark_OnAddonCompartmentLeave()
     GameTooltip:Hide()
 end
 
@@ -2542,8 +2542,8 @@ OnEvent = function(self, event, arg1, arg2, arg3)
     end
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
-        DamagePerClickDB = DamagePerClickDB or {}
-        DB = DamagePerClickDB
+        SpellmarkDB = SpellmarkDB or {}
+        DB = SpellmarkDB
         for k, v in pairs(DEFAULTS) do
             if type(v) == "table" then
                 if type(DB[k]) ~= "table" then DB[k] = {} end
@@ -2607,11 +2607,11 @@ OnEvent = function(self, event, arg1, arg2, arg3)
     RequestUpdate()
 end
 
-SLASH_DAMAGEPERCLICK1 = "/dpc"
-SLASH_DAMAGEPERCLICK2 = "/damageperclick"
-SlashCmdList.DAMAGEPERCLICK = function(msg)
+SLASH_SPELLMARK1 = "/spellmark"
+SLASH_SPELLMARK2 = "/sm"
+SlashCmdList.SPELLMARK = function(msg)
     local cmd, arg = (msg or ""):lower():match("^(%S*)%s*(.-)$")
-    if cmd == "" then                       -- plain /dpc opens the settings
+    if cmd == "" then                       -- plain /sm opens the settings
         ToggleSettings(); return
     elseif cmd == "on" or cmd == "off" then
         DB.enabled = (cmd == "on")
@@ -2642,14 +2642,14 @@ SlashCmdList.DAMAGEPERCLICK = function(msg)
         ToggleSettings(); return
     else
         Print("commands:")
-        print("  /dpc on | off      - show / hide numbers")
-        print("  /dpc resist        - toggle target level resistance")
-        print("  /dpc sp            - toggle 'tooltip already includes spell power'")
-        print("  /dpc size <n>      - font size (now " .. DB.fontSize .. ")")
-        print("  /dpc               - open the settings window")
-        print("  /dpc help          - this list")
-        print("  /dpc debug         - open the debug window (copy/paste report)")
-        print("  /dpc debug 5       - same, after 5 seconds (time to hover an icon)")
+        print("  /sm on | off      - show / hide numbers")
+        print("  /sm resist        - toggle target level resistance")
+        print("  /sm sp            - toggle 'tooltip already includes spell power'")
+        print("  /sm size <n>      - font size (now " .. DB.fontSize .. ")")
+        print("  /sm               - open the settings window")
+        print("  /sm help          - this list")
+        print("  /sm debug         - open the debug window (copy/paste report)")
+        print("  /sm debug 5       - same, after 5 seconds (time to hover an icon)")
         return
     end
     RequestUpdate()
