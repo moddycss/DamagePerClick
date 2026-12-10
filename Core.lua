@@ -11,7 +11,7 @@ local DB
 local DEFAULTS = {
     enabled           = true,   -- master switch: numbers on action buttons
     tooltipEnabled    = true,   -- master switch: tooltip section
-    useResist         = true,   -- reduce by target's level-based resistance
+    useResist         = false,  -- average partial resists vs higher-level mobs (off: show a normal hit)
     useArmor          = true,   -- reduce physical damage by estimated target armor
     tooltipIncludesSP = true,   -- modern tooltips show damage incl. spell power and talents
     fontSize          = 12,
@@ -2448,12 +2448,14 @@ local function BuildSettings()
     end
 
     RootCheck("useResist", 20, y)
-    local resistText = Text(48, y - 5, "Lower damage vs. higher-level enemies")
-    Help(resistText, "Lower damage vs. higher-level enemies", {
-        "Enemies that are higher level than you resist part of your spell damage.",
-        "When ticked, damage numbers are lowered by the average amount a target of that level resists "
-            .. "(about 8 resistance per level above you). Same level or lower: no change.",
-        "Only affects damage, not healing or mana. With no target, nothing is lowered.",
+    local resistText = Text(48, y - 5, "Average partial resists (higher-level enemies)")
+    Help(resistText, "Average partial resists (higher-level enemies)", {
+        "Resistances don't lower every hit. Most spell hits land in full; now and then a hit is partly "
+            .. "resisted (25%, 50% or 75%), and higher-level enemies resist more often.",
+        "Off (default): the numbers show a normal, full hit.",
+        "On: the numbers are lowered by the estimated average loss from partial resists vs. a target "
+            .. "above your level. That average is rarely what one hit actually does.",
+        "Only affects magic damage. Misses are never counted, just like crits.",
     })
     y = y - 24
     RootCheck("useArmor", 20, y)
@@ -2555,6 +2557,10 @@ OnEvent = function(self, event, arg1, arg2, arg3)
         if not DB.migratedIncludesSP then      -- 1.0.14.0: default changed to on
             DB.tooltipIncludesSP = true
             DB.migratedIncludesSP = true
+        end
+        if not DB.migratedResistOff then       -- 1.0.27.0: partial-resist average off by default
+            DB.useResist = false
+            DB.migratedResistOff = true
         end
         if not DB.migratedFont12 then          -- 1.0.21.0: default font 11 -> 12
             if DB.fontSize == 11 then DB.fontSize = 12 end
